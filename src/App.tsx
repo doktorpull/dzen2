@@ -136,6 +136,7 @@ export default function App() {
     topic_id?: number;
     title?: string;
     cpa_offer_id?: number | null;
+    source_context?: string;
   }) {
     const created = await apiFetch<Article>('/articles/generate', {
       method: 'POST',

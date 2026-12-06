@@ -36,6 +36,7 @@ const DEFAULT_TEXT_MODELS: Record<TextProviderId, string> = {
   gemini: 'gemini-4-hydrogen',
   zai: 'glm-4.5',
   ollama: 'qwen2.5:14b',
+  wormsoft: 'gpt-4o-mini',
   openrouter: 'openai/gpt-4o-mini',
   deepseek: 'deepseek-chat',
   openai: 'gpt-4o',
@@ -53,6 +54,7 @@ const TEXT_MODEL_PRESETS: Partial<Record<TextProviderId, string[]>> = {
   gemini: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-4-argon'],
   zai: ['glm-4.5', 'glm-4.5-air', 'glm-4.5-flash', 'glm-4-plus'],
   ollama: ['qwen2.5:14b', 'llama3.3', 'gemma3:12b', 'deepseek-r1:14b'],
+  wormsoft: ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat', 'claude-3.5-sonnet'],
   openrouter: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet', 'deepseek/deepseek-chat', 'google/gemini-2.5-flash'],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   openai: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1'],
@@ -67,6 +69,7 @@ const TEXT_MODEL_PRESETS: Partial<Record<TextProviderId, string[]>> = {
 const FAST_MODEL_DEFAULTS: Partial<Record<TextProviderId, string>> = {
   gemini: 'gemini-3.1-flash-lite',
   zai: 'glm-4.5-flash',
+  wormsoft: 'gpt-4o-mini',
   openai: 'gpt-4o-mini',
   openrouter: 'openai/gpt-4o-mini',
   deepseek: 'deepseek-chat',
@@ -82,6 +85,7 @@ const TEXT_PROVIDER_OPTIONS: Array<{ id: TextProviderId; label: string }> = [
   { id: 'gemini', label: 'Google Gemini' },
   { id: 'zai', label: 'Z.ai (Zhipu GLM)' },
   { id: 'ollama', label: 'Ollama (локально)' },
+  { id: 'wormsoft', label: 'WormSoft API (Основной)' },
   { id: 'openrouter', label: 'OpenRouter' },
   { id: 'deepseek', label: 'DeepSeek' },
   { id: 'openai', label: 'OpenAI' },
@@ -537,6 +541,61 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
               placeholder={`Оставьте пустым для использования основной модели (${form.text_model})`}
               className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
             />
+          </div>
+        </div>
+
+        {/* Humanizer и Intent-Matching настройки */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Встроенный Humanizer (Смягчение роботизированного стиля)
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Дополнительный проход со стилизацией под живой разговорный голос, метафоры и устранение штампов.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.humanizer_enabled}
+              onClick={() => setForm({ ...form, humanizer_enabled: !form.humanizer_enabled })}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                form.humanizer_enabled ? 'bg-blue-700 dark:bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                  form.humanizer_enabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Динамический анализ аудитории и intent-matching
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Анализ поисковых интентов и болей читателей Дзена перед генерацией статьи для максимальной вовлеченности.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.intent_matching_enabled}
+              onClick={() => setForm({ ...form, intent_matching_enabled: !form.intent_matching_enabled })}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                form.intent_matching_enabled ? 'bg-blue-700 dark:bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                  form.intent_matching_enabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
           </div>
         </div>
 

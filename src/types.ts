@@ -2,6 +2,7 @@ export type TextProviderId =
   | 'gemini'
   | 'zai'
   | 'ollama'
+  | 'wormsoft'
   | 'openai'
   | 'deepseek'
   | 'openrouter'
@@ -155,6 +156,7 @@ export interface Article {
   telegram_status: string;
   telegram_message_id: string;
   error_message: string;
+  source_context?: string;
   created_at: string;
   updated_at: string;
 }
@@ -175,6 +177,8 @@ export interface AppSettings {
   target_char_count: number;
   telegram_enabled: boolean;
   telegram_channel_id: string;
+  humanizer_enabled: boolean;
+  intent_matching_enabled: boolean;
 }
 
 export interface ProviderStatus {

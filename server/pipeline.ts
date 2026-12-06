@@ -205,6 +205,17 @@ export async function runArticlePipeline(
     ? `CPA-оффер: "${cpaOffer.title}" (ссылка: ${cpaOffer.affiliate_url}, анкор: "${cpaOffer.anchor_text}", тезис: ${cpaOffer.pitch_hint})`
     : 'CPA-оффер не привязан — предусмотри место под полезный вывод без навязчивой рекламы.';
   const targetChars = settings.target_char_count || 4500;
+  const sourceContextBlock = article.source_context?.trim()
+    ? `\n\nКОНТЕКСТ ИСТОЧНИКА / ФАКТЫ / ОПИСАНИЕ КОНКУРЕНТА:\n${article.source_context}\n(Обязательно интегрируй эти данные, характеристики и тезисы в статью).`
+    : '';
+
+  const intentPromptBlock = settings.intent_matching_enabled
+    ? `\n\n[Динамический intent-matching включен]: Проанализируй поисковые интенты, боли и триггеры читателей в Дзене по этой теме, чтобы угол подачи и первые абзацы били точно в их потребности.`
+    : '';
+
+  const humanizerPromptBlock = settings.humanizer_enabled
+    ? `\n\n[Встроенный Humanizer включен]: Используй живой разговорный сленг, метафоры, авторские отступления и полностью исключай штампы («в современном мире», «не секрет, что» и др.).`
+    : '';
 
   try {
     let strategistBrief = parseJsonSafe<Record<string, string>>(article.strategist_brief_json || '{}', {});
@@ -232,7 +243,7 @@ export async function runArticlePipeline(
             'Ты — Стратег, SEO-оптимизатор и Архитектор редакции Дзена. За один проход подготовь бриф, SEO-ядро (без кликбейта) и детальный план статьи по разделам H2/H3 с конкретикой. Отвечай строго JSON-объектом.',
           prompt: `Тема: "${article.title}" | Ниша: "${niche.name}" | Тон: ${niche.default_tone}
 Целевой объём: ~${targetChars} знаков (коридор 3500–5500).
-${cpaContext}
+${cpaContext}${sourceContextBlock}${intentPromptBlock}${humanizerPromptBlock}
 
 Верни строго JSON:
 {
@@ -520,7 +531,7 @@ ${architectPlan}
 Стилевой ориентир (не копировать):
 ${compactRag}
 
-${cpaAnchorInstruction}
+${cpaAnchorInstruction}${sourceContextBlock}${humanizerPromptBlock}
 
 Напиши готовую статью (~${targetChars} знаков) начиная сразу с первых 3 цепляющих абзацев, а в самом конце выведи ===FACTCHECK_JSON=== и массив флагов.`,
         });
@@ -576,7 +587,7 @@ ${cpaAnchorInstruction}
 План Архитектора:
 ${architectPlan}
 
-${cpaAnchorInstruction}
+${cpaAnchorInstruction}${sourceContextBlock}${humanizerPromptBlock}
 
 Напиши полный черновик статьи (целевой объём ~${targetChars} знаков, не менее 3600 знаков). Не пиши заголовок H1 в начале текста — начинай сразу с первых 3 цепляющих абзацев.`,
         });

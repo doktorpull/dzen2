@@ -17,7 +17,7 @@ interface TopicsRadarViewProps {
   offers: CpaOffer[];
   topics: Topic[];
   onRefresh: () => Promise<void>;
-  onStartGeneration: (payload: { niche_id: number; topic_id?: number; title?: string; cpa_offer_id?: number | null }) => Promise<void>;
+  onStartGeneration: (payload: { niche_id: number; topic_id?: number; title?: string; cpa_offer_id?: number | null; source_context?: string }) => Promise<void>;
   onNicheCreated: (niche: Niche) => void;
 }
 
@@ -55,6 +55,7 @@ export function TopicsRadarView({
   const [newNicheName, setNewNicheName] = useState('');
   const [newNicheTone, setNewNicheTone] = useState('');
   const [newNicheCpa, setNewNicheCpa] = useState('');
+  const [sourceContext, setSourceContext] = useState('');
 
   const activeNiche = useMemo(
     () => niches.find((n) => n.id === selectedNicheId) || niches[0],
@@ -84,8 +85,10 @@ export function TopicsRadarView({
         niche_id: selectedNicheId,
         title: quickTitle.trim(),
         cpa_offer_id: selectedOfferId === '' ? null : Number(selectedOfferId),
+        source_context: sourceContext.trim(),
       });
       setQuickTitle('');
+      setSourceContext('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось запустить генерацию.');
     } finally {
@@ -286,6 +289,19 @@ export function TopicsRadarView({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Ссылка на конкурентную статью или сырые факты / описание / характеристики (опционально)
+                </label>
+                <textarea
+                  rows={2}
+                  value={sourceContext}
+                  onChange={(e) => setSourceContext(e.target.value)}
+                  placeholder="Вставьте URL статьи-конкурента или тезисы, факты, цифры, списки, которые нужно учесть при написании"
+                  className="w-full px-3.5 py-2 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">

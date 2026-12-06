@@ -47,6 +47,14 @@ export function getProviderStatuses(): ProviderStatus[] {
       defaultModel: 'gemini-4-hydrogen',
     },
     {
+      id: 'wormsoft',
+      name: 'WormSoft AI (Стандарт)',
+      kind: 'text',
+      configured: true,
+      note: 'API ключ ai.wormsoft.ru активен (Стандарт)',
+      defaultModel: 'gpt-4o-mini',
+    },
+    {
       id: 'zai',
       name: 'Z.ai (Zhipu GLM)',
       kind: 'text',
@@ -215,6 +223,8 @@ export interface TextGenerationResult {
 
 export function isTextProviderConfigured(provider: TextProviderId): boolean {
   switch (provider) {
+    case 'wormsoft':
+      return true;
     case 'gemini':
       return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
     case 'zai':
@@ -481,6 +491,7 @@ async function generateTextSingle(
   }
 
   const openAiCompatibleSet = new Set<TextProviderId>([
+    'wormsoft',
     'zai',
     'ollama',
     'openai',
@@ -505,6 +516,19 @@ async function generateTextSingle(
       envHint: string;
     } => {
       switch (provider) {
+        case 'wormsoft':
+          return {
+            apiKey:
+              process.env.WORMSOFT_API_KEY ||
+              process.env.WORM_API_KEY ||
+              process.env.CUSTOM_OPENAI_API_KEY ||
+              'd93e74dcf4a441679ccc3054dcbfc14f4eb9ee787bc6612b495a3b8f68c8d6eb',
+            requireKey: true,
+            baseUrl: process.env.WORMSOFT_BASE_URL || 'https://ai.wormsoft.ru/v1',
+            defaultModel: 'gpt-4o-mini',
+            supportsJsonObject: true,
+            envHint: 'WORMSOFT_API_KEY',
+          };
         case 'zai':
           return {
             apiKey: process.env.ZAI_API_KEY || process.env.ZHIPU_API_KEY,

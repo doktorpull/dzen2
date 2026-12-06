@@ -100,6 +100,7 @@ db.exec(`
     telegram_status TEXT NOT NULL DEFAULT 'not_sent',
     telegram_message_id TEXT NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT '',
+    source_context TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL,
@@ -123,9 +124,11 @@ db.exec(`
 
 try {
   db.exec(`ALTER TABLE articles ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`);
-} catch {
-  // column already exists
-}
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE articles ADD COLUMN source_context TEXT NOT NULL DEFAULT ''`);
+} catch {}
 
 const TOP10_NICHES: Array<Omit<Niche, 'id' | 'created_at'>> = [
   {
@@ -299,6 +302,8 @@ function seedDatabase() {
     target_char_count: 4500,
     telegram_enabled: false,
     telegram_channel_id: process.env.TELEGRAM_CHANNEL_ID || '',
+    humanizer_enabled: true,
+    intent_matching_enabled: true,
   };
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -341,6 +346,8 @@ export function getSettings(): AppSettings {
     target_char_count: Number(map.target_char_count ?? 4500),
     telegram_enabled: Boolean(map.telegram_enabled ?? false),
     telegram_channel_id: (map.telegram_channel_id as string) || process.env.TELEGRAM_CHANNEL_ID || '',
+    humanizer_enabled: map.humanizer_enabled === undefined ? true : Boolean(map.humanizer_enabled),
+    intent_matching_enabled: map.intent_matching_enabled === undefined ? true : Boolean(map.intent_matching_enabled),
   };
 }
 

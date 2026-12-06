@@ -357,11 +357,12 @@ function buildApiRouter(): express.Router {
   });
 
   api.post('/articles/generate', (req, res) => {
-    const { niche_id, topic_id, title, cpa_offer_id } = (req.body || {}) as {
+    const { niche_id, topic_id, title, cpa_offer_id, source_context } = (req.body || {}) as {
       niche_id?: number;
       topic_id?: number;
       title?: string;
       cpa_offer_id?: number | null;
+      source_context?: string;
     };
 
     let resolvedNicheId = niche_id ? Number(niche_id) : 0;
@@ -387,10 +388,16 @@ function buildApiRouter(): express.Router {
 
     const info = db
       .prepare(
-        `INSERT INTO articles (topic_id, niche_id, cpa_offer_id, title, status, current_stage)
-         VALUES (?, ?, ?, ?, 'queued', 0)`,
+        `INSERT INTO articles (topic_id, niche_id, cpa_offer_id, title, status, current_stage, source_context)
+         VALUES (?, ?, ?, ?, 'queued', 0, ?)`,
       )
-      .run(topic_id ? Number(topic_id) : null, resolvedNicheId, cpa_offer_id ? Number(cpa_offer_id) : null, resolvedTitle);
+      .run(
+        topic_id ? Number(topic_id) : null,
+        resolvedNicheId,
+        cpa_offer_id ? Number(cpa_offer_id) : null,
+        resolvedTitle,
+        String(source_context || ''),
+      );
 
     const articleId = Number(info.lastInsertRowid);
     // Start async 7-stage pipeline
