@@ -33,10 +33,10 @@ location /dzen/ {
 }`;
 
 const DEFAULT_TEXT_MODELS: Record<TextProviderId, string> = {
+  wormsoft: 'deepseek-ai/deepseek-v4-flash',
   gemini: 'gemini-4-hydrogen',
   zai: 'glm-4.5',
   ollama: 'qwen2.5:14b',
-  wormsoft: 'gpt-4o-mini',
   openrouter: 'openai/gpt-4o-mini',
   deepseek: 'deepseek-chat',
   openai: 'gpt-4o',
@@ -51,10 +51,17 @@ const DEFAULT_TEXT_MODELS: Record<TextProviderId, string> = {
 };
 
 const TEXT_MODEL_PRESETS: Partial<Record<TextProviderId, string[]>> = {
+  wormsoft: [
+    'deepseek-ai/deepseek-v4-flash',
+    'openai/gpt-6-luna',
+    'anthropic/claude-haiku-5.5',
+    'anthropic/claude-sonnet-5',
+    'xiaomi/mimo-v2.6-flash',
+    'qwen/qwen3.6:35b-a3b',
+  ],
   gemini: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-4-argon'],
   zai: ['glm-4.5', 'glm-4.5-air', 'glm-4.5-flash', 'glm-4-plus'],
   ollama: ['qwen2.5:14b', 'llama3.3', 'gemma3:12b', 'deepseek-r1:14b'],
-  wormsoft: ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat', 'claude-3.5-sonnet'],
   openrouter: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet', 'deepseek/deepseek-chat', 'google/gemini-2.5-flash'],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   openai: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1'],
@@ -67,9 +74,9 @@ const TEXT_MODEL_PRESETS: Partial<Record<TextProviderId, string[]>> = {
 };
 
 const FAST_MODEL_DEFAULTS: Partial<Record<TextProviderId, string>> = {
+  wormsoft: 'deepseek-ai/deepseek-v4-flash',
   gemini: 'gemini-3.1-flash-lite',
   zai: 'glm-4.5-flash',
-  wormsoft: 'gpt-4o-mini',
   openai: 'gpt-4o-mini',
   openrouter: 'openai/gpt-4o-mini',
   deepseek: 'deepseek-chat',
@@ -82,10 +89,10 @@ const FAST_MODEL_DEFAULTS: Partial<Record<TextProviderId, string>> = {
 };
 
 const TEXT_PROVIDER_OPTIONS: Array<{ id: TextProviderId; label: string }> = [
+  { id: 'wormsoft', label: 'WormSoft AI (Основной · Стандарт)' },
   { id: 'gemini', label: 'Google Gemini' },
   { id: 'zai', label: 'Z.ai (Zhipu GLM)' },
   { id: 'ollama', label: 'Ollama (локально)' },
-  { id: 'wormsoft', label: 'WormSoft API (Основной)' },
   { id: 'openrouter', label: 'OpenRouter' },
   { id: 'deepseek', label: 'DeepSeek' },
   { id: 'openai', label: 'OpenAI' },
@@ -116,6 +123,17 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [loadingOllama, setLoadingOllama] = useState(false);
   const [ollamaNote, setOllamaNote] = useState('');
+  const [wormsoftLimits, setWormsoftLimits] = useState<{
+    subscriptionType: string;
+    totalLimit: number;
+    subscriptionLimit: number;
+    boostLimit: number;
+    subscriptionLimitResetAt: number;
+    isFrozen: boolean;
+  } | null>(null);
+  const [wormsoftModels, setWormsoftModels] = useState<string[]>([]);
+  const [loadingWormsoft, setLoadingWormsoft] = useState(false);
+  const [wormsoftNote, setWormsoftNote] = useState('');
   const [copiedNginx, setCopiedNginx] = useState(false);
 
   function handleTextProviderChange(nextProvider: TextProviderId) {
@@ -200,6 +218,39 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
     }
   }
 
+  async function handleLoadWormsoftInfo() {
+    setLoadingWormsoft(true);
+    setWormsoftNote('');
+    try {
+      const [limitsRes, modelsRes] = await Promise.all([
+        apiFetch<{
+          limits?: {
+            subscriptionType: string;
+            totalLimit: number;
+            subscriptionLimit: number;
+            boostLimit: number;
+            subscriptionLimitResetAt: number;
+            isFrozen: boolean;
+          };
+          error?: string;
+        }>('/settings/wormsoft-status?force=1'),
+        apiFetch<{ models: Array<{ id: string }>; error?: string }>('/settings/wormsoft-models'),
+      ]);
+      if (limitsRes.limits) {
+        setWormsoftLimits(limitsRes.limits);
+      } else if (limitsRes.error) {
+        setWormsoftNote(limitsRes.error);
+      }
+      if (modelsRes.models?.length) {
+        setWormsoftModels(modelsRes.models.map((m) => m.id));
+      }
+    } catch (err) {
+      setWormsoftNote(err instanceof Error ? err.message : 'Ошибка запроса статуса WormSoft.');
+    } finally {
+      setLoadingWormsoft(false);
+    }
+  }
+
   async function handleCopyNginx() {
     await navigator.clipboard.writeText(NGINX_SNIPPET);
     setCopiedNginx(true);
@@ -209,7 +260,9 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
   const activePresets =
     form.text_provider === 'ollama' && ollamaModels.length > 0
       ? ollamaModels
-      : TEXT_MODEL_PRESETS[form.text_provider] || [];
+      : form.text_provider === 'wormsoft' && wormsoftModels.length > 0
+        ? wormsoftModels
+        : TEXT_MODEL_PRESETS[form.text_provider] || [];
 
   const recommendedFastModel = FAST_MODEL_DEFAULTS[form.text_provider];
 
@@ -297,6 +350,7 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
               onChange={(e) => handleTextProviderChange(e.target.value as TextProviderId)}
               className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
             >
+              <option value="wormsoft">WormSoft AI (Основной · Стандарт)</option>
               <option value="gemini">Google Gemini (встроенный)</option>
               <option value="zai">Z.ai (Zhipu GLM-4.5)</option>
               <option value="ollama">Ollama (локально / self-hosted)</option>
@@ -372,6 +426,45 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
             />
           </div>
         </div>
+
+        {form.text_provider === 'wormsoft' && (
+          <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  WormSoft AI · Подписка Стандарт (ai.wormsoft.ru/api/gpt)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Лимит: 500 000 кредитов / 5 часов · 60 req/мин · до 3 параллельных запросов. При исчерпании лимитов статьи в очереди автоматически продолжат генерацию после сброса.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLoadWormsoftInfo}
+                disabled={loadingWormsoft}
+                className="px-3 py-1.5 text-xs font-medium bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-md whitespace-nowrap"
+              >
+                {loadingWormsoft ? 'Загрузка...' : 'Проверить баланс и модели'}
+              </button>
+            </div>
+            {wormsoftLimits && (
+              <div className="text-xs font-mono text-slate-700 dark:text-slate-300 flex flex-wrap gap-3">
+                <span>Тариф: {wormsoftLimits.subscriptionType}</span>
+                <span>Остаток: {wormsoftLimits.totalLimit.toLocaleString('ru-RU')} кр.</span>
+                {wormsoftLimits.subscriptionLimitResetAt > 0 && (
+                  <span>
+                    Сброс окна:{' '}
+                    {new Date(wormsoftLimits.subscriptionLimitResetAt * 1000).toLocaleTimeString('ru-RU', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+            {wormsoftNote && <div className="text-[11px] text-amber-700 dark:text-amber-400">{wormsoftNote}</div>}
+          </div>
+        )}
 
         {form.text_provider === 'ollama' && (
           <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">

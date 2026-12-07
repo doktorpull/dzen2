@@ -19,8 +19,21 @@ import {
   buildFullDzenHtmlDocument,
   publishArticleViaTelegram,
 } from './server/export.ts';
-import { pipelineEmitter, rerunArticleStage, runArticlePipeline } from './server/pipeline.ts';
-import { fetchOllamaModels, generateEmbedding, getProviderStatuses, testTextProvider } from './server/providers.ts';
+import {
+  getActivePipelineCount,
+  isPipelineRunning,
+  pipelineEmitter,
+  rerunArticleStage,
+  runArticlePipeline,
+} from './server/pipeline.ts';
+import {
+  fetchOllamaModels,
+  fetchWormsoftLimits,
+  fetchWormsoftModels,
+  generateEmbedding,
+  getProviderStatuses,
+  testTextProvider,
+} from './server/providers.ts';
 import { discoverAndScoreTopics } from './server/trends.ts';
 import type { Article, Niche, RagSample } from './server/types.ts';
 import { computeTextFingerprint, markdownToCleanHtml, runFinalValidator } from './server/validator.ts';
@@ -400,8 +413,9 @@ function buildApiRouter(): express.Router {
       );
 
     const articleId = Number(info.lastInsertRowid);
-    // Start async 7-stage pipeline
-    void runArticlePipeline(articleId);
+    if (getActivePipelineCount() < 2) {
+      void runArticlePipeline(articleId);
+    }
 
     const created = db
       .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
@@ -438,10 +452,11 @@ function buildApiRouter(): express.Router {
       res.status(404).json({ error: 'Статья не найдена.' });
       return;
     }
-    if (article.status === 'generating') {
+    if (article.status === 'generating' || isPipelineRunning(id)) {
       res.status(409).json({ error: 'Конвейер уже выполняется для этой статьи.' });
       return;
     }
+    db.prepare(`UPDATE articles SET next_retry_at = 0, retry_attempts = 0, error_message = '' WHERE id = ?`).run(id);
     const { mode } = (req.body || {}) as { mode?: 'resume' | 'restart' };
     const resume = mode !== 'restart';
     void runArticlePipeline(id, { resume });
@@ -610,7 +625,103 @@ function buildApiRouter(): express.Router {
     res.json(result);
   });
 
+  api.get('/settings/wormsoft-status', async (req, res) => {
+    const force = req.query.force === '1';
+    const result = await fetchWormsoftLimits(force);
+    res.json(result);
+  });
+
+  api.get('/settings/wormsoft-models', async (_req, res) => {
+    const result = await fetchWormsoftModels();
+    res.json(result);
+  });
+
   return api;
+}
+
+const MAX_CONCURRENT_PIPELINES = 2;
+
+function startQueueWatchdog() {
+  // Восстанавливаем «зависшие» после перезапуска сервера статьи обратно в очередь
+  try {
+    db.prepare(`UPDATE articles SET status = 'queued', next_retry_at = 0 WHERE status = 'generating'`).run();
+  } catch (err) {
+    console.error('Queue startup recovery error:', err);
+  }
+
+  let checking = false;
+  const tick = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const active = getActivePipelineCount();
+      if (active >= MAX_CONCURRENT_PIPELINES) return;
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const slots = MAX_CONCURRENT_PIPELINES - active;
+      const queuedRows = db
+        .prepare(
+          `SELECT id, retry_attempts, next_retry_at, error_message
+           FROM articles
+           WHERE status = 'queued' AND (next_retry_at = 0 OR next_retry_at <= ?)
+           ORDER BY id ASC
+           LIMIT ?`,
+        )
+        .all(nowSec, slots) as Array<{
+        id: number;
+        retry_attempts: number;
+        next_retry_at: number;
+        error_message: string;
+      }>;
+
+      if (queuedRows.length === 0) return;
+
+      const settings = getSettings();
+      // Если статья в паузе из-за исчерпания кредитов WormSoft, сначала проверяем обновление лимита
+      const needsBalanceCheck =
+        settings.text_provider === 'wormsoft' &&
+        queuedRows.some((r) => r.retry_attempts > 0 && /balance_insufficient|кредиты|лимиты подписки/i.test(r.error_message || ''));
+
+      if (needsBalanceCheck) {
+        const ws = await fetchWormsoftLimits(true);
+        if (ws.limits && ws.limits.totalLimit <= 0) {
+          const nextReset =
+            ws.limits.subscriptionLimitResetAt && ws.limits.subscriptionLimitResetAt > nowSec
+              ? ws.limits.subscriptionLimitResetAt + 10
+              : nowSec + 300;
+          const resumeTimeStr = new Date(nextReset * 1000).toLocaleTimeString('ru-RU', {
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          for (const row of queuedRows) {
+            if (row.retry_attempts > 0) {
+              db.prepare(
+                `UPDATE articles SET next_retry_at = ?, error_message = ?, updated_at = datetime('now') WHERE id = ?`,
+              ).run(
+                nextReset,
+                `Ожидание обновления кредитов WormSoft (автопродолжение в ${resumeTimeStr})`,
+                row.id,
+              );
+            }
+          }
+          return;
+        }
+      }
+
+      for (const row of queuedRows) {
+        if (!isPipelineRunning(row.id) && getActivePipelineCount() < MAX_CONCURRENT_PIPELINES) {
+          void runArticlePipeline(row.id, { resume: true });
+        }
+      }
+    } catch (err) {
+      console.error('Queue watchdog tick error:', err);
+    } finally {
+      checking = false;
+    }
+  };
+
+  setTimeout(() => void tick(), 3000);
+  setInterval(() => void tick(), 20000);
 }
 
 async function startServer() {
@@ -667,6 +778,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Dzen AI Studio server listening on http://0.0.0.0:${PORT} (paths: / and /dzen/)`);
+    startQueueWatchdog();
   });
 }
 

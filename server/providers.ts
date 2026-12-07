@@ -21,6 +21,18 @@ export function getGeminiClient(): GoogleGenAI | null {
   return geminiClient;
 }
 
+export function getWormsoftApiKey(): string {
+  return (
+    process.env.WORMSOFT_API_KEY ||
+    process.env.WORM_API_KEY ||
+    'd93e74dcf4a441679ccc3054dcbfc14f4eb9ee787bc6612b495a3b8f68c8d6eb'
+  ).trim();
+}
+
+export function getWormsoftBaseUrl(): string {
+  return (process.env.WORMSOFT_BASE_URL || 'https://ai.wormsoft.ru/api/gpt').trim().replace(/\/+$/, '');
+}
+
 export function getProviderStatuses(): ProviderStatus[] {
   const hasGemini = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
   const hasZai = Boolean(process.env.ZAI_API_KEY || process.env.ZHIPU_API_KEY);
@@ -39,20 +51,22 @@ export function getProviderStatuses(): ProviderStatus[] {
 
   return [
     {
+      id: 'wormsoft',
+      name: 'WormSoft AI (Стандарт · Основной)',
+      kind: 'text',
+      configured: Boolean(getWormsoftApiKey()),
+      note: process.env.WORMSOFT_API_KEY
+        ? 'WORMSOFT_API_KEY активен (.env · ai.wormsoft.ru/api/gpt)'
+        : 'API ключ ai.wormsoft.ru активен (Стандарт · 500к кр./5ч)',
+      defaultModel: 'deepseek-ai/deepseek-v4-flash',
+    },
+    {
       id: 'gemini',
       name: 'Google Gemini (встроенный)',
       kind: 'text',
       configured: hasGemini,
       note: hasGemini ? 'GEMINI_API_KEY активен на сервере' : 'Задайте GEMINI_API_KEY в окружении',
       defaultModel: 'gemini-4-hydrogen',
-    },
-    {
-      id: 'wormsoft',
-      name: 'WormSoft AI (Стандарт)',
-      kind: 'text',
-      configured: true,
-      note: 'API ключ ai.wormsoft.ru активен (Стандарт)',
-      defaultModel: 'gpt-4o-mini',
     },
     {
       id: 'zai',
@@ -271,6 +285,7 @@ function estimateTokens(systemInstruction: string, prompt: string, output: strin
 interface ParsedProviderError {
   status: number | null;
   isQuotaOrRateLimit: boolean;
+  isBalanceExhausted: boolean;
   isTransient: boolean;
   retryDelayMs: number | null;
   rawMessage: string;
@@ -287,6 +302,14 @@ function parseProviderError(err: unknown): ParsedProviderError {
     status = statusObj;
   }
 
+  const retryTag = raw.match(/\[retry_after=(\d+)\]/i);
+  if (retryTag) {
+    const sec = Number(retryTag[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      retryDelayMs = sec * 1000;
+    }
+  }
+
   try {
     const start = raw.indexOf('{');
     const end = raw.lastIndexOf('}');
@@ -296,8 +319,11 @@ function parseProviderError(err: unknown): ParsedProviderError {
           code?: number;
           message?: string;
           status?: string;
+          reason?: string;
           details?: Array<{ retryDelay?: string }>;
         };
+        reason?: string;
+        message?: string;
       };
       if (parsed?.error) {
         if (typeof parsed.error.code === 'number') status = parsed.error.code;
@@ -309,6 +335,8 @@ function parseProviderError(err: unknown): ParsedProviderError {
             retryDelayMs = Math.round(sec * 1000);
           }
         }
+      } else if (parsed?.message) {
+        message = parsed.message;
       }
     }
   } catch {
@@ -316,13 +344,28 @@ function parseProviderError(err: unknown): ParsedProviderError {
   }
 
   if (status === null) {
-    const m = raw.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+    const m = raw.match(/\b(400|401|402|403|404|429|500|502|503|504)\b/);
     if (m) status = Number(m[1]);
   }
 
   const lower = `${raw} ${message}`.toLowerCase();
+  const isBalanceExhausted =
+    status === 402 ||
+    lower.includes('balance_insufficient') ||
+    lower.includes('insufficient balance') ||
+    lower.includes('недостаточно кредитов') ||
+    lower.includes('закончились лимиты подписки') ||
+    lower.includes('exceeded your current quota');
+
   const isQuotaOrRateLimit =
-    status === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit');
+    isBalanceExhausted ||
+    status === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('лимит запросов') ||
+    lower.includes('too many requests');
+
   const isTransient =
     isQuotaOrRateLimit ||
     status === 500 ||
@@ -331,29 +374,57 @@ function parseProviderError(err: unknown): ParsedProviderError {
     status === 504 ||
     lower.includes('unavailable') ||
     lower.includes('timeout') ||
+    lower.includes('fetch failed') ||
     lower.includes('econnreset');
 
   return {
     status,
     isQuotaOrRateLimit,
+    isBalanceExhausted,
     isTransient,
     retryDelayMs,
-    rawMessage: message.trim(),
+    rawMessage: message.replace(/\s*\[retry_after=\d+\]/gi, '').trim(),
+  };
+}
+
+export function isRecoverableLimitError(err: unknown): {
+  recoverable: boolean;
+  isBalanceExhausted: boolean;
+  retryAfterSec: number | null;
+} {
+  const parsed = parseProviderError(err);
+  const retryAfterSec = parsed.retryDelayMs ? Math.ceil(parsed.retryDelayMs / 1000) : null;
+  const recoverable = parsed.isQuotaOrRateLimit || parsed.isTransient;
+  return {
+    recoverable,
+    isBalanceExhausted: parsed.isBalanceExhausted,
+    retryAfterSec,
   };
 }
 
 export function formatProviderError(provider: string, model: string, err: unknown): Error {
   const parsed = parseProviderError(err);
-  if (parsed.isQuotaOrRateLimit) {
-    const isDailyOrBilling = parsed.rawMessage.toLowerCase().includes('exceeded your current quota');
+  const retrySuffix = parsed.retryDelayMs ? ` [retry_after=${Math.ceil(parsed.retryDelayMs / 1000)}]` : '';
+  if (parsed.isBalanceExhausted) {
     const hint =
-      provider === 'gemini'
-        ? 'Проверьте лимиты/биллинг Gemini API, выберите лёгкую модель gemini-3.1-flash-lite или переключите провайдер текста в «Настройках» (OpenAI / DeepSeek / Кастомный OpenAI).'
-        : 'Подождите 30–60 секунд и повторите этап, либо проверьте баланс/лимиты выбранного провайдера в «Настройках».';
+      provider === 'wormsoft'
+        ? 'Кредиты подписки WormSoft на текущее 5-часовое окно исчерпаны. Статья останется в очереди и автоматически продолжится после сброса лимита.'
+        : provider === 'gemini'
+          ? 'Проверьте лимиты/биллинг Gemini API или переключите провайдер текста в «Настройках».'
+          : 'Кредиты/квота провайдера исчерпаны. Статья автоматически продолжится после обновления лимита.';
     return new Error(
-      isDailyOrBilling
-        ? `Превышена квота API провайдера ${provider} (${model}, код 429 RESOURCE_EXHAUSTED). ${hint}`
-        : `Достигнут лимит запросов в минуту у провайдера ${provider} (${model}, код 429). ${hint}`,
+      `Исчерпаны лимиты подписки ${provider} (${model}, код ${parsed.status || 429} balance_insufficient). ${hint}${retrySuffix}`,
+    );
+  }
+  if (parsed.isQuotaOrRateLimit) {
+    const hint =
+      provider === 'wormsoft'
+        ? 'Превышен rate limit WormSoft (60 req/60s). Система автоматически подождёт и продолжит генерацию.'
+        : provider === 'gemini'
+          ? 'Проверьте лимиты/биллинг Gemini API, выберите лёгкую модель gemini-3.1-flash-lite или переключите провайдер текста в «Настройках».'
+          : 'Подождите 30–60 секунд: система автоматически продолжит этап из очереди.';
+    return new Error(
+      `Достигнут лимит запросов в минуту у провайдера ${provider} (${model}, код 429). ${hint}${retrySuffix}`,
     );
   }
   if (parsed.status === 401 || parsed.status === 403 || parsed.rawMessage.toLowerCase().includes('api_key_invalid')) {
@@ -380,6 +451,17 @@ async function paceGeminiCall(): Promise<void> {
   lastGeminiCallAt = Date.now();
 }
 
+let lastWormsoftCallAt = 0;
+const WORMSOFT_MIN_INTERVAL_MS = 1100;
+
+async function paceWormsoftCall(): Promise<void> {
+  const elapsed = Date.now() - lastWormsoftCallAt;
+  if (lastWormsoftCallAt > 0 && elapsed < WORMSOFT_MIN_INTERVAL_MS) {
+    await new Promise((r) => setTimeout(r, WORMSOFT_MIN_INTERVAL_MS - elapsed));
+  }
+  lastWormsoftCallAt = Date.now();
+}
+
 async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i <= retries; i++) {
@@ -388,8 +470,7 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
     } catch (err) {
       lastErr = err;
       const parsed = parseProviderError(err);
-      const isHardQuota = parsed.rawMessage.toLowerCase().includes('exceeded your current quota');
-      if (!parsed.isTransient || isHardQuota || i >= retries) {
+      if (!parsed.isTransient || parsed.isBalanceExhausted || i >= retries) {
         break;
       }
       const waitMs =
@@ -518,15 +599,11 @@ async function generateTextSingle(
       switch (provider) {
         case 'wormsoft':
           return {
-            apiKey:
-              process.env.WORMSOFT_API_KEY ||
-              process.env.WORM_API_KEY ||
-              process.env.CUSTOM_OPENAI_API_KEY ||
-              'd93e74dcf4a441679ccc3054dcbfc14f4eb9ee787bc6612b495a3b8f68c8d6eb',
+            apiKey: getWormsoftApiKey(),
             requireKey: true,
-            baseUrl: process.env.WORMSOFT_BASE_URL || 'https://ai.wormsoft.ru/v1',
-            defaultModel: 'gpt-4o-mini',
-            supportsJsonObject: true,
+            baseUrl: getWormsoftBaseUrl(),
+            defaultModel: 'deepseek-ai/deepseek-v4-flash',
+            supportsJsonObject: false,
             envHint: 'WORMSOFT_API_KEY',
           };
         case 'zai':
@@ -669,7 +746,10 @@ async function generateTextSingle(
           ],
         };
 
-    if (opts.jsonMode && !isResponsesApi && cfg.supportsJsonObject) {
+    const wormsoftSupportsJson =
+      provider === 'wormsoft' &&
+      (targetModel.startsWith('openai/') || targetModel.startsWith('deepseek-ai/'));
+    if (opts.jsonMode && !isResponsesApi && (cfg.supportsJsonObject || wormsoftSupportsJson)) {
       body.response_format = { type: 'json_object' };
     }
 
@@ -684,21 +764,27 @@ async function generateTextSingle(
     let res;
     try {
       res = await withRetry(async () => {
+        if (provider === 'wormsoft') {
+          await paceWormsoftCall();
+        }
         const r = await fetch(endpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
         });
         if (!r.ok) {
+          const retryAfter = r.headers.get('retry-after');
+          const retryTag = retryAfter ? ` [retry_after=${retryAfter}]` : '';
           const errText = await r.text();
-          throw new Error(`Ошибка ${provider} (${r.status}): ${errText.slice(0, 300)}`);
+          throw new Error(`Ошибка ${provider} (${r.status}): ${errText.slice(0, 300)}${retryTag}`);
         }
         return r.json() as Promise<{
           output_text?: string;
           output?: Array<{ content?: Array<{ text?: string }> }>;
-          choices?: Array<{ message?: { content?: string } }>;
+          choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null } }>;
           text?: string;
           response?: string;
+          model?: string;
           usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
         }>;
       });
@@ -854,12 +940,12 @@ export async function generateText(
   } catch (err) {
     primaryError = err;
 
-    // 1. Попробовать облегчённую модель того же провайдера при 429/квоте
+    // 1. Попробовать облегчённую модель того же провайдера при 429 (но не при полном исчерпании кредитов)
     if (settings.auto_fallback_enabled) {
       const lightRule = SAME_PROVIDER_LIGHT_MODEL[primaryProvider];
       if (lightRule && primaryModel !== lightRule.fromNotEqual && primaryProvider !== 'gemini') {
         const parsed = parseProviderError(err);
-        if (parsed.isQuotaOrRateLimit) {
+        if (parsed.isQuotaOrRateLimit && !parsed.isBalanceExhausted) {
           try {
             const lightRes = await generateTextSingle(settings, primaryProvider, lightRule.to, opts);
             return { ...lightRes, fallbackFrom: `${primaryProvider}:${primaryModel}` };
@@ -957,19 +1043,121 @@ export async function fetchOllamaModels(baseUrl: string): Promise<{ models: stri
   }
 }
 
+export interface WormsoftLimitsInfo {
+  userId: number;
+  subscriptionType: string;
+  subscriptionLimit: number;
+  subscriptionLimitResetAt: number;
+  creditLimitPeriodSeconds?: number;
+  boostLimit: number;
+  boostLimitResetAt: number;
+  totalLimit: number;
+  isFrozen: boolean;
+}
+
+let cachedWormsoftLimits: { data: WormsoftLimitsInfo; fetchedAt: number } | null = null;
+
+export async function fetchWormsoftLimits(force = false): Promise<{ limits?: WormsoftLimitsInfo; error?: string }> {
+  const apiKey = getWormsoftApiKey();
+  if (!apiKey) {
+    return { error: 'WORMSOFT_API_KEY не задан.' };
+  }
+  const now = Date.now();
+  // Не спамим endpoint: кэш минимум 45 сек, т.к. вызов учитывается в rate limit тарифа (60 req/60s)
+  if (!force && cachedWormsoftLimits && now - cachedWormsoftLimits.fetchedAt < 45000) {
+    return { limits: cachedWormsoftLimits.data };
+  }
+  try {
+    await paceWormsoftCall();
+    const r = await fetch('https://ai.wormsoft.ru/api/v1/account/limits', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!r.ok) {
+      return { error: `WormSoft limits вернул статус ${r.status}` };
+    }
+    const data = (await r.json()) as WormsoftLimitsInfo;
+    cachedWormsoftLimits = { data, fetchedAt: Date.now() };
+    return { limits: data };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Ошибка запроса лимитов WormSoft.' };
+  }
+}
+
+export async function fetchWormsoftModels(): Promise<{
+  models: Array<{ id: string; context_length?: number; prompt_price?: string; completion_price?: string }>;
+  error?: string;
+}> {
+  const apiKey = getWormsoftApiKey();
+  if (!apiKey) {
+    return { models: [], error: 'WORMSOFT_API_KEY не задан.' };
+  }
+  try {
+    await paceWormsoftCall();
+    const r = await fetch(`${getWormsoftBaseUrl()}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!r.ok) {
+      return { models: [], error: `WormSoft /models вернул статус ${r.status}` };
+    }
+    const json = (await r.json()) as {
+      data?: Array<{
+        id: string;
+        context_length?: number;
+        pricing?: { prompt?: string; completion?: string };
+      }>;
+    };
+    const models = (json.data || []).map((m) => ({
+      id: m.id,
+      context_length: m.context_length,
+      prompt_price: m.pricing?.prompt,
+      completion_price: m.pricing?.completion,
+    }));
+    return { models };
+  } catch (err) {
+    return { models: [], error: err instanceof Error ? err.message : 'Ошибка загрузки моделей WormSoft.' };
+  }
+}
+
 export async function generateEmbedding(text: string): Promise<number[] | null> {
   const ai = getGeminiClient();
-  if (!ai) return null;
-  try {
-    const result = await ai.models.embedContent({
-      model: 'gemini-embedding-2',
-      contents: text.slice(0, 6000),
-    });
-    const values = result.embeddings?.[0]?.values;
-    return Array.isArray(values) ? values : null;
-  } catch {
-    return null;
+  if (ai) {
+    try {
+      const result = await ai.models.embedContent({
+        model: 'gemini-embedding-2',
+        contents: text.slice(0, 6000),
+      });
+      const values = result.embeddings?.[0]?.values;
+      if (Array.isArray(values)) return values;
+    } catch {
+      // fall through to WormSoft embedding
+    }
   }
+
+  const wsKey = getWormsoftApiKey();
+  if (wsKey) {
+    try {
+      await paceWormsoftCall();
+      const r = await fetch(`${getWormsoftBaseUrl()}/embeddings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${wsKey}`,
+        },
+        body: JSON.stringify({
+          model: 'qwen/qwen3-embedding:8b',
+          content: text.slice(0, 6000),
+        }),
+      });
+      if (r.ok) {
+        const data = (await r.json()) as { data?: Array<{ embedding?: number[] }> };
+        const emb = data.data?.[0]?.embedding;
+        if (Array.isArray(emb)) return emb;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
 }
 
 export async function generateImageBytes(

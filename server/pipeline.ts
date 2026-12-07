@@ -1,6 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { db, getSettings } from './db.ts';
-import { generateEmbedding, generateText } from './providers.ts';
+import {
+  fetchWormsoftLimits,
+  generateEmbedding,
+  generateText,
+  isRecoverableLimitError,
+} from './providers.ts';
 import type {
   Article,
   CpaOffer,
@@ -21,6 +26,16 @@ import { generateArticleVisuals } from './visuals.ts';
 
 export const pipelineEmitter = new EventEmitter();
 pipelineEmitter.setMaxListeners(100);
+
+const activePipelineIds = new Set<number>();
+
+export function isPipelineRunning(articleId: number): boolean {
+  return activePipelineIds.has(articleId);
+}
+
+export function getActivePipelineCount(): number {
+  return activePipelineIds.size;
+}
 
 const INITIAL_STAGES: PipelineStageState[] = [
   { stage: 1, key: 'strategist', name: 'Стратег (бриф и крючок)', status: 'pending' },
@@ -155,51 +170,57 @@ export async function runArticlePipeline(
   articleId: number,
   opts: { resume?: boolean } = {},
 ): Promise<void> {
-  const article = db.prepare('SELECT * FROM articles WHERE id = ?').get(articleId) as Article | undefined;
-  if (!article) return;
-
-  const niche = db.prepare('SELECT * FROM niches WHERE id = ?').get(article.niche_id) as Niche | undefined;
-  if (!niche) return;
-
-  const settings = getSettings();
-  const mode: PipelineMode = settings.pipeline_mode || 'balanced';
-  const cpaOffer = article.cpa_offer_id
-    ? (db.prepare('SELECT * FROM cpa_offers WHERE id = ?').get(article.cpa_offer_id) as CpaOffer | undefined)
-    : (db.prepare('SELECT * FROM cpa_offers WHERE niche_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1').get(niche.id) as CpaOffer | undefined);
-
-  const ragSamples = db
-    .prepare('SELECT * FROM rag_samples WHERE niche_id = ? ORDER BY id DESC LIMIT 5')
-    .all(niche.id) as RagSample[];
-
-  let stages: PipelineStageState[] = INITIAL_STAGES.map((s) => ({ ...s }));
-  if (opts.resume && article.stages_json) {
-    const prevStages = parseJsonSafe<PipelineStageState[]>(article.stages_json, []);
-    if (Array.isArray(prevStages) && prevStages.length === INITIAL_STAGES.length) {
-      stages = prevStages.map((s, idx) =>
-        s.status === 'done'
-          ? { ...INITIAL_STAGES[idx], ...s, status: 'done' }
-          : { ...INITIAL_STAGES[idx], status: 'pending' },
-      );
-    }
+  if (activePipelineIds.has(articleId)) {
+    return;
   }
+  activePipelineIds.add(articleId);
 
-  const firstPendingIdx = stages.findIndex((s) => s.status !== 'done');
-  const startStageNum = firstPendingIdx >= 0 ? stages[firstPendingIdx].stage : 1;
-  let totalTokens = opts.resume ? Number(article.tokens_used || 0) : 0;
-  let usedProviderLabel = `${settings.text_provider}:${settings.text_model}`;
+  try {
+    const article = db.prepare('SELECT * FROM articles WHERE id = ?').get(articleId) as Article | undefined;
+    if (!article) return;
 
-  const recordGeneration = (res: TextGenerationResult) => {
-    totalTokens += Number(res.tokensUsed) || 0;
-    usedProviderLabel = res.fallbackFrom
-      ? `${res.providerUsed} (резерв вместо ${res.fallbackFrom})`
-      : res.providerUsed;
-  };
+    const niche = db.prepare('SELECT * FROM niches WHERE id = ?').get(article.niche_id) as Niche | undefined;
+    if (!niche) return;
 
-  db.prepare(`
-    UPDATE articles
-    SET status = 'generating', current_stage = ?, stages_json = ?, error_message = '', provider_used = ?, tokens_used = ?, updated_at = datetime('now')
-    WHERE id = ?
-  `).run(startStageNum, JSON.stringify(stages), usedProviderLabel, totalTokens, articleId);
+    const settings = getSettings();
+    const mode: PipelineMode = settings.pipeline_mode || 'balanced';
+    const cpaOffer = article.cpa_offer_id
+      ? (db.prepare('SELECT * FROM cpa_offers WHERE id = ?').get(article.cpa_offer_id) as CpaOffer | undefined)
+      : (db.prepare('SELECT * FROM cpa_offers WHERE niche_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1').get(niche.id) as CpaOffer | undefined);
+
+    const ragSamples = db
+      .prepare('SELECT * FROM rag_samples WHERE niche_id = ? ORDER BY id DESC LIMIT 5')
+      .all(niche.id) as RagSample[];
+
+    let stages: PipelineStageState[] = INITIAL_STAGES.map((s) => ({ ...s }));
+    if (opts.resume && article.stages_json) {
+      const prevStages = parseJsonSafe<PipelineStageState[]>(article.stages_json, []);
+      if (Array.isArray(prevStages) && prevStages.length === INITIAL_STAGES.length) {
+        stages = prevStages.map((s, idx) =>
+          s.status === 'done'
+            ? { ...INITIAL_STAGES[idx], ...s, status: 'done' }
+            : { ...INITIAL_STAGES[idx], status: 'pending' },
+        );
+      }
+    }
+
+    const firstPendingIdx = stages.findIndex((s) => s.status !== 'done');
+    const startStageNum = firstPendingIdx >= 0 ? stages[firstPendingIdx].stage : 1;
+    let totalTokens = opts.resume ? Number(article.tokens_used || 0) : 0;
+    let usedProviderLabel = `${settings.text_provider}:${settings.text_model}`;
+
+    const recordGeneration = (res: TextGenerationResult) => {
+      totalTokens += Number(res.tokensUsed) || 0;
+      usedProviderLabel = res.fallbackFrom
+        ? `${res.providerUsed} (резерв вместо ${res.fallbackFrom})`
+        : res.providerUsed;
+    };
+
+    db.prepare(`
+      UPDATE articles
+      SET status = 'generating', current_stage = ?, stages_json = ?, error_message = '', next_retry_at = 0, provider_used = ?, tokens_used = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(startStageNum, JSON.stringify(stages), usedProviderLabel, totalTokens, articleId);
 
   const cpaContext = cpaOffer
     ? `CPA-оффер: "${cpaOffer.title}" (ссылка: ${cpaOffer.affiliate_url}, анкор: "${cpaOffer.anchor_text}", тезис: ${cpaOffer.pitch_hint})`
@@ -838,6 +859,8 @@ ${stylistText}
       summary: `Валидатор: ${evalResult.report.passed_count}/10${editorNote} · Картинок: ${images.length}${warnings.length ? ` (${warnings[0]})` : ''}`,
     });
 
+    db.prepare(`UPDATE articles SET next_retry_at = 0, retry_attempts = 0 WHERE id = ?`).run(articleId);
+
     const updatedArticle = db
       .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
       .get(articleId) as Article;
@@ -847,16 +870,65 @@ ${stylistText}
       warnings,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    const cleanMessage = rawMessage.replace(/\s*\[retry_after=\d+\]/gi, '').trim();
+    const limitInfo = isRecoverableLimitError(err);
+    const currentAttempts = Number(article.retry_attempts || 0);
+
+    if (limitInfo.recoverable && currentAttempts < 24) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      let nextRetryAt = nowSec + (limitInfo.retryAfterSec ? Math.max(20, limitInfo.retryAfterSec + 5) : 75);
+
+      if (limitInfo.isBalanceExhausted) {
+        nextRetryAt = nowSec + 300;
+        if (settings.text_provider === 'wormsoft') {
+          const ws = await fetchWormsoftLimits(true);
+          if (ws.limits?.subscriptionLimitResetAt && ws.limits.subscriptionLimitResetAt > nowSec) {
+            nextRetryAt = ws.limits.subscriptionLimitResetAt + 10;
+          }
+        }
+      }
+
+      const activeIdx = stages.findIndex((s) => s.status === 'running');
+      if (activeIdx >= 0) {
+        stages[activeIdx] = { ...stages[activeIdx], status: 'pending', error: undefined };
+      }
+
+      const resumeTimeStr = new Date(nextRetryAt * 1000).toLocaleTimeString('ru-RU', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const pauseNote = `Пауза по лимиту API (автопродолжение с этапа ${activeIdx >= 0 ? activeIdx + 1 : 1} ориентировочно в ${resumeTimeStr}): ${cleanMessage}`;
+
+      db.prepare(`
+        UPDATE articles
+        SET status = 'queued', stages_json = ?, error_message = ?, next_retry_at = ?, retry_attempts = ?, provider_used = ?, tokens_used = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(JSON.stringify(stages), pauseNote, nextRetryAt, currentAttempts + 1, usedProviderLabel, totalTokens, articleId);
+
+      const pausedArticle = db
+        .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+        .get(articleId) as Article | undefined;
+
+      pipelineEmitter.emit(`article:${articleId}`, {
+        type: 'paused_limit',
+        articleId,
+        error: pauseNote,
+        stages,
+        article: pausedArticle,
+      });
+      return;
+    }
+
     const activeIdx = stages.findIndex((s) => s.status === 'running');
     if (activeIdx >= 0) {
-      stages[activeIdx] = { ...stages[activeIdx], status: 'error', error: message };
+      stages[activeIdx] = { ...stages[activeIdx], status: 'error', error: cleanMessage };
     }
     db.prepare(`
       UPDATE articles
-      SET status = 'failed', stages_json = ?, error_message = ?, provider_used = ?, tokens_used = ?, updated_at = datetime('now')
+      SET status = 'failed', stages_json = ?, error_message = ?, next_retry_at = 0, provider_used = ?, tokens_used = ?, updated_at = datetime('now')
       WHERE id = ?
-    `).run(JSON.stringify(stages), message, usedProviderLabel, totalTokens, articleId);
+    `).run(JSON.stringify(stages), cleanMessage, usedProviderLabel, totalTokens, articleId);
 
     const failedArticle = db
       .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
@@ -865,10 +937,13 @@ ${stylistText}
     pipelineEmitter.emit(`article:${articleId}`, {
       type: 'error',
       articleId,
-      error: message,
+      error: cleanMessage,
       stages,
       article: failedArticle,
     });
+  }
+  } finally {
+    activePipelineIds.delete(articleId);
   }
 }
 

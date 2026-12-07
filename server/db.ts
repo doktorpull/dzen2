@@ -101,6 +101,8 @@ db.exec(`
     telegram_message_id TEXT NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT '',
     source_context TEXT NOT NULL DEFAULT '',
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
+    retry_attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL,
@@ -128,6 +130,14 @@ try {
 
 try {
   db.exec(`ALTER TABLE articles ADD COLUMN source_context TEXT NOT NULL DEFAULT ''`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE articles ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE articles ADD COLUMN retry_attempts INTEGER NOT NULL DEFAULT 0`);
 } catch {}
 
 const TOP10_NICHES: Array<Omit<Niche, 'id' | 'created_at'>> = [
@@ -287,9 +297,9 @@ function seedDatabase() {
   }
 
   const defaultSettings: AppSettings = {
-    text_provider: 'gemini',
-    text_model: 'gemini-4-hydrogen',
-    fast_model: '',
+    text_provider: 'wormsoft',
+    text_model: 'deepseek-ai/deepseek-v4-flash',
+    fast_model: 'deepseek-ai/deepseek-v4-flash',
     pipeline_mode: 'balanced',
     auto_fallback_enabled: true,
     fallback_providers: [],
@@ -310,6 +320,20 @@ function seedDatabase() {
   for (const [k, v] of Object.entries(defaultSettings)) {
     insertSetting.run(k, JSON.stringify(v));
   }
+
+  // Однократная миграция существующей БД на WormSoft как основной провайдер
+  const migrated = db.prepare(`SELECT value FROM settings WHERE key = 'wormsoft_primary_v1'`).get() as
+    | { value: string }
+    | undefined;
+  if (!migrated) {
+    const upsertSetting = db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    );
+    upsertSetting.run('text_provider', JSON.stringify('wormsoft'));
+    upsertSetting.run('text_model', JSON.stringify('deepseek-ai/deepseek-v4-flash'));
+    upsertSetting.run('fast_model', JSON.stringify('deepseek-ai/deepseek-v4-flash'));
+    upsertSetting.run('wormsoft_primary_v1', JSON.stringify(true));
+  }
 }
 
 seedDatabase();
@@ -329,8 +353,8 @@ export function getSettings(): AppSettings {
     rawMode === 'economy' || rawMode === 'balanced' || rawMode === 'full' ? rawMode : 'balanced';
 
   return {
-    text_provider: (map.text_provider as AppSettings['text_provider']) || 'gemini',
-    text_model: (map.text_model as string) || 'gemini-4-hydrogen',
+    text_provider: (map.text_provider as AppSettings['text_provider']) || 'wormsoft',
+    text_model: (map.text_model as string) || 'deepseek-ai/deepseek-v4-flash',
     fast_model: (map.fast_model as string) || '',
     pipeline_mode: pipelineMode,
     auto_fallback_enabled: map.auto_fallback_enabled === undefined ? true : Boolean(map.auto_fallback_enabled),

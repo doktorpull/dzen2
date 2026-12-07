@@ -104,7 +104,7 @@ export function PipelineWorkspaceView({
               ? { ...prev, stages_json: JSON.stringify(data.stages), current_stage: data.current_stage || prev.current_stage }
               : { ...article, stages_json: JSON.stringify(data.stages), current_stage: data.current_stage || article.current_stage },
           );
-        } else if (data.type === 'complete' || data.type === 'error') {
+        } else if (data.type === 'complete' || data.type === 'error' || data.type === 'paused_limit') {
           if (data.article) {
             setLiveArticle(data.article);
             setEditTitle(data.article.title);
@@ -121,7 +121,9 @@ export function PipelineWorkspaceView({
             }));
           }
           await onRefresh();
-          es.close();
+          if (data.type !== 'paused_limit') {
+            es.close();
+          }
         }
       } catch {
         // ignore parse errors
@@ -399,23 +401,37 @@ export function PipelineWorkspaceView({
             </div>
 
             {(article.error_message || article.status === 'failed') && (
-              <div className="mt-4 p-3.5 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg space-y-2.5">
-                <div>Ошибка конвейера: {article.error_message || 'Этап завершился с ошибкой.'}</div>
+              <div
+                className={`mt-4 p-3.5 text-sm rounded-lg border space-y-2.5 ${
+                  article.status === 'queued'
+                    ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900'
+                    : 'text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900'
+                }`}
+              >
+                <div>
+                  {article.status === 'queued'
+                    ? article.error_message
+                    : `Ошибка конвейера: ${article.error_message || 'Этап завершился с ошибкой.'}`}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => handleRetryPipeline('resume')}
                     disabled={Boolean(rerunning)}
-                    className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 disabled:opacity-50 text-white rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className={`px-3 py-1.5 text-xs font-medium disabled:opacity-50 text-white rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
+                      article.status === 'queued'
+                        ? 'bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500'
+                        : 'bg-red-700 hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500'
+                    }`}
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${rerunning === 'retry_resume' ? 'animate-spin' : ''}`} />
-                    Продолжить с этапа сбоя
+                    {article.status === 'queued' ? 'Попробовать продолжить сейчас' : 'Продолжить с этапа сбоя'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleRetryPipeline('restart')}
                     disabled={Boolean(rerunning)}
-                    className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 hover:bg-red-100 dark:hover:bg-slate-800 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 disabled:opacity-50 rounded-md whitespace-nowrap"
+                    className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 disabled:opacity-50 rounded-md whitespace-nowrap"
                   >
                     Перезапустить с 1 этапа
                   </button>

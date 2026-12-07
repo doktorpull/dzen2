@@ -157,6 +157,8 @@ export interface Article {
   telegram_message_id: string;
   error_message: string;
   source_context?: string;
+  next_retry_at?: number;
+  retry_attempts?: number;
   created_at: string;
   updated_at: string;
 }
