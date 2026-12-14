@@ -5,6 +5,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import {
+  MAX_AGENT_FILES,
+  MAX_AGENT_FILE_CHARS,
+  extractUrlsFromText,
+  fetchSafeUrlContent,
+  getAgentWithFiles,
+  getAvailableProviderModels,
+  listAgentsWithFiles,
+  promoteRunToPipeline,
+  runAgentSandbox,
+} from './server/agents.ts';
+import {
   clearSessionCookie,
   createSessionToken,
   getAdminCredentials,
@@ -347,12 +358,336 @@ function buildApiRouter(): express.Router {
   });
 
   // ------------------------------------------------------------------
+  // AI агенты (профили, .md-база инструкций, песочница)
+  // ------------------------------------------------------------------
+  api.get('/agents/available-models', async (_req, res) => {
+    try {
+      const catalog = await getAvailableProviderModels();
+      res.json(catalog);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Не удалось загрузить модели.' });
+    }
+  });
+
+  api.post('/agents/extract-urls', async (req, res) => {
+    try {
+      const { text } = (req.body || {}) as { text?: string };
+      const urls = extractUrlsFromText(String(text || ''));
+      if (urls.length === 0) {
+        res.json({ urls: [] });
+        return;
+      }
+      const results = await Promise.all(urls.map((u) => fetchSafeUrlContent(u)));
+      res.json({ urls: results });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Не удалось извлечь данные по ссылке.' });
+    }
+  });
+
+  api.get('/agents', (_req, res) => {
+    res.json(listAgentsWithFiles());
+  });
+
+  api.get('/agents/:id', (req, res) => {
+    const agent = getAgentWithFiles(Number(req.params.id));
+    if (!agent) {
+      res.status(404).json({ error: 'AI-агент не найден.' });
+      return;
+    }
+    res.json(agent);
+  });
+
+  api.post('/agents', (req, res) => {
+    const { name, description, system_instruction, provider_id, model_id, temperature, files } = (req.body || {}) as {
+      name?: string;
+      description?: string;
+      system_instruction?: string;
+      provider_id?: string;
+      model_id?: string;
+      temperature?: number;
+      files?: Array<{ filename?: string; content?: string }>;
+    };
+
+    const cleanName = String(name || '').trim().slice(0, 120);
+    if (!cleanName) {
+      res.status(400).json({ error: 'Укажите название AI-агента.' });
+      return;
+    }
+
+    const tempVal =
+      typeof temperature === 'number' && Number.isFinite(temperature)
+        ? Math.min(1.5, Math.max(0, temperature))
+        : 0.7;
+
+    const incomingFiles = Array.isArray(files) ? files : [];
+    if (incomingFiles.length > MAX_AGENT_FILES) {
+      res.status(400).json({ error: `Максимум ${MAX_AGENT_FILES} Markdown-файлов на одного агента.` });
+      return;
+    }
+
+    const tx = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO ai_agents (name, description, system_instruction, provider_id, model_id, temperature)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          cleanName,
+          String(description || '').trim().slice(0, 300),
+          String(system_instruction || '').trim().slice(0, MAX_AGENT_FILE_CHARS),
+          String(provider_id || '').trim(),
+          String(model_id || '').trim(),
+          tempVal,
+        );
+      const agentId = Number(info.lastInsertRowid);
+
+      const insertFile = db.prepare(
+        `INSERT INTO ai_agent_files (agent_id, filename, content, char_count, is_enabled, sort_order)
+         VALUES (?, ?, ?, ?, 1, ?)`,
+      );
+      incomingFiles.forEach((f, idx) => {
+        const rawFilename = String(f.filename || `instruction_${idx + 1}.md`).trim().slice(0, 120);
+        const filename = /\.(md|markdown)$/i.test(rawFilename) ? rawFilename : `${rawFilename}.md`;
+        const content = String(f.content || '').slice(0, MAX_AGENT_FILE_CHARS);
+        if (content.trim()) {
+          insertFile.run(agentId, filename, content, content.length, idx + 1);
+        }
+      });
+      return agentId;
+    });
+
+    const createdId = tx();
+    res.status(201).json(getAgentWithFiles(createdId));
+  });
+
+  api.patch('/agents/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const existing = getAgentWithFiles(id);
+    if (!existing) {
+      res.status(404).json({ error: 'AI-агент не найден.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      name?: string;
+      description?: string;
+      system_instruction?: string;
+      provider_id?: string;
+      model_id?: string;
+      temperature?: number;
+    };
+
+    const nextName = body.name !== undefined ? String(body.name).trim().slice(0, 120) : existing.name;
+    if (!nextName) {
+      res.status(400).json({ error: 'Название агента не может быть пустым.' });
+      return;
+    }
+
+    const nextDesc = body.description !== undefined ? String(body.description).trim().slice(0, 300) : existing.description;
+    const nextInstruction =
+      body.system_instruction !== undefined
+        ? String(body.system_instruction).trim().slice(0, MAX_AGENT_FILE_CHARS)
+        : existing.system_instruction;
+    const nextProvider = body.provider_id !== undefined ? String(body.provider_id).trim() : existing.provider_id;
+    const nextModel = body.model_id !== undefined ? String(body.model_id).trim() : existing.model_id;
+    const nextTemp =
+      body.temperature !== undefined && Number.isFinite(Number(body.temperature))
+        ? Math.min(1.5, Math.max(0, Number(body.temperature)))
+        : existing.temperature;
+
+    db.prepare(
+      `UPDATE ai_agents
+       SET name = ?, description = ?, system_instruction = ?, provider_id = ?, model_id = ?, temperature = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+    ).run(nextName, nextDesc, nextInstruction, nextProvider, nextModel, nextTemp, id);
+
+    res.json(getAgentWithFiles(id));
+  });
+
+  api.delete('/agents/:id', (req, res) => {
+    db.prepare('DELETE FROM ai_agents WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+
+  api.post('/agents/:id/files', (req, res) => {
+    const agentId = Number(req.params.id);
+    const agent = getAgentWithFiles(agentId);
+    if (!agent) {
+      res.status(404).json({ error: 'AI-агент не найден.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      filename?: string;
+      content?: string;
+      files?: Array<{ filename?: string; content?: string }>;
+    };
+    const items = Array.isArray(body.files)
+      ? body.files
+      : body.filename || body.content
+        ? [{ filename: body.filename, content: body.content }]
+        : [];
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Передайте хотя бы один файл .md.' });
+      return;
+    }
+
+    const existingCount = agent.files?.length || 0;
+    if (existingCount + items.length > MAX_AGENT_FILES) {
+      res.status(400).json({ error: `Максимум ${MAX_AGENT_FILES} Markdown-файлов у одного агента.` });
+      return;
+    }
+
+    const maxOrder = Math.max(0, ...(agent.files || []).map((f) => Number(f.sort_order) || 0));
+    const insertFile = db.prepare(
+      `INSERT INTO ai_agent_files (agent_id, filename, content, char_count, is_enabled, sort_order)
+       VALUES (?, ?, ?, ?, 1, ?)`,
+    );
+
+    const tx = db.transaction(() => {
+      items.forEach((f, idx) => {
+        const rawFilename = String(f.filename || `instruction_${existingCount + idx + 1}.md`).trim().slice(0, 120);
+        const filename = /\.(md|markdown)$/i.test(rawFilename) ? rawFilename : `${rawFilename}.md`;
+        const content = String(f.content || '').slice(0, MAX_AGENT_FILE_CHARS);
+        if (!content.trim()) return;
+        insertFile.run(agentId, filename, content, content.length, maxOrder + idx + 1);
+      });
+      db.prepare(`UPDATE ai_agents SET updated_at = datetime('now') WHERE id = ?`).run(agentId);
+    });
+    tx();
+
+    res.status(201).json(getAgentWithFiles(agentId));
+  });
+
+  api.patch('/agents/:id/files/:fileId', (req, res) => {
+    const agentId = Number(req.params.id);
+    const fileId = Number(req.params.fileId);
+    const file = db
+      .prepare('SELECT * FROM ai_agent_files WHERE id = ? AND agent_id = ?')
+      .get(fileId, agentId) as
+      | { id: number; agent_id: number; filename: string; content: string; is_enabled: number; sort_order: number }
+      | undefined;
+
+    if (!file) {
+      res.status(404).json({ error: 'Файл инструкций не найден.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      filename?: string;
+      content?: string;
+      is_enabled?: boolean | number;
+      move?: 'up' | 'down';
+    };
+
+    if (body.move === 'up' || body.move === 'down') {
+      const files = db
+        .prepare('SELECT id, sort_order FROM ai_agent_files WHERE agent_id = ? ORDER BY sort_order ASC, id ASC')
+        .all(agentId) as Array<{ id: number; sort_order: number }>;
+      const idx = files.findIndex((f) => f.id === fileId);
+      const swapIdx = body.move === 'up' ? idx - 1 : idx + 1;
+      if (idx >= 0 && swapIdx >= 0 && swapIdx < files.length) {
+        const tx = db.transaction(() => {
+          const [moved] = files.splice(idx, 1);
+          files.splice(swapIdx, 0, moved);
+          const upd = db.prepare('UPDATE ai_agent_files SET sort_order = ? WHERE id = ?');
+          files.forEach((f, orderIdx) => upd.run(orderIdx + 1, f.id));
+          db.prepare(`UPDATE ai_agents SET updated_at = datetime('now') WHERE id = ?`).run(agentId);
+        });
+        tx();
+      }
+      res.json(getAgentWithFiles(agentId));
+      return;
+    }
+
+    const nextFilename = body.filename !== undefined ? String(body.filename).trim().slice(0, 120) || file.filename : file.filename;
+    const nextContent =
+      body.content !== undefined ? String(body.content).slice(0, MAX_AGENT_FILE_CHARS) : file.content;
+    const nextEnabled =
+      body.is_enabled !== undefined ? (body.is_enabled ? 1 : 0) : file.is_enabled;
+
+    db.prepare(
+      `UPDATE ai_agent_files SET filename = ?, content = ?, char_count = ?, is_enabled = ? WHERE id = ? AND agent_id = ?`,
+    ).run(nextFilename, nextContent, nextContent.length, nextEnabled, fileId, agentId);
+    db.prepare(`UPDATE ai_agents SET updated_at = datetime('now') WHERE id = ?`).run(agentId);
+
+    res.json(getAgentWithFiles(agentId));
+  });
+
+  api.delete('/agents/:id/files/:fileId', (req, res) => {
+    const agentId = Number(req.params.id);
+    const fileId = Number(req.params.fileId);
+    db.prepare('DELETE FROM ai_agent_files WHERE id = ? AND agent_id = ?').run(fileId, agentId);
+    db.prepare(`UPDATE ai_agents SET updated_at = datetime('now') WHERE id = ?`).run(agentId);
+    res.json(getAgentWithFiles(agentId));
+  });
+
+  api.get('/agents/:id/runs', (req, res) => {
+    const agentId = Number(req.params.id);
+    const rows = db
+      .prepare(
+        `SELECT r.*, n.name as niche_name
+         FROM ai_agent_runs r
+         LEFT JOIN niches n ON n.id = r.niche_id
+         WHERE r.agent_id = ?
+         ORDER BY r.id DESC
+         LIMIT 20`,
+      )
+      .all(agentId);
+    res.json(rows);
+  });
+
+  api.delete('/agents/:id/runs/:runId', (req, res) => {
+    db.prepare('DELETE FROM ai_agent_runs WHERE id = ? AND agent_id = ?').run(
+      Number(req.params.runId),
+      Number(req.params.id),
+    );
+    res.json({ ok: true });
+  });
+
+  api.post('/agents/:id/run', async (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const { input_text, niche_id, target_char_count } = (req.body || {}) as {
+        input_text?: string;
+        niche_id?: number | null;
+        target_char_count?: number;
+      };
+      const result = await runAgentSandbox(agentId, {
+        input_text: String(input_text || ''),
+        niche_id: niche_id ? Number(niche_id) : null,
+        target_char_count: target_char_count ? Number(target_char_count) : undefined,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Ошибка запуска агента.' });
+    }
+  });
+
+  api.post('/agents/:id/runs/:runId/to-pipeline', async (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const runId = Number(req.params.runId);
+      const { niche_id } = (req.body || {}) as { niche_id?: number | null };
+      const article = await promoteRunToPipeline(agentId, runId, niche_id ? Number(niche_id) : null);
+      res.status(201).json(article);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Не удалось сохранить статью в конвейер.' });
+    }
+  });
+
+  // ------------------------------------------------------------------
   // Модули 2, 3, 4: Статьи, 7-этапный пайплайн, Валидатор, Экспорт
   // ------------------------------------------------------------------
   api.get('/articles', (_req, res) => {
     const rows = db
       .prepare(
-        `SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id ORDER BY a.id DESC LIMIT 100`,
+        `SELECT a.*, n.name as niche_name, ag.name as agent_name
+         FROM articles a
+         JOIN niches n ON n.id = a.niche_id
+         LEFT JOIN ai_agents ag ON ag.id = a.agent_id
+         ORDER BY a.id DESC LIMIT 100`,
       )
       .all();
     res.json(rows);
@@ -360,7 +695,13 @@ function buildApiRouter(): express.Router {
 
   api.get('/articles/:id', (req, res) => {
     const row = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(
+        `SELECT a.*, n.name as niche_name, ag.name as agent_name
+         FROM articles a
+         JOIN niches n ON n.id = a.niche_id
+         LEFT JOIN ai_agents ag ON ag.id = a.agent_id
+         WHERE a.id = ?`,
+      )
       .get(Number(req.params.id));
     if (!row) {
       res.status(404).json({ error: 'Статья не найдена.' });
@@ -370,12 +711,13 @@ function buildApiRouter(): express.Router {
   });
 
   api.post('/articles/generate', (req, res) => {
-    const { niche_id, topic_id, title, cpa_offer_id, source_context } = (req.body || {}) as {
+    const { niche_id, topic_id, title, cpa_offer_id, source_context, agent_id } = (req.body || {}) as {
       niche_id?: number;
       topic_id?: number;
       title?: string;
       cpa_offer_id?: number | null;
       source_context?: string;
+      agent_id?: number | null;
     };
 
     let resolvedNicheId = niche_id ? Number(niche_id) : 0;
@@ -399,15 +741,28 @@ function buildApiRouter(): express.Router {
       return;
     }
 
+    let resolvedAgentId: number | null = null;
+    if (agent_id) {
+      const existingAgent = db.prepare('SELECT id FROM ai_agents WHERE id = ?').get(Number(agent_id)) as
+        | { id: number }
+        | undefined;
+      if (!existingAgent) {
+        res.status(404).json({ error: 'Выбранный AI-агент не найден.' });
+        return;
+      }
+      resolvedAgentId = existingAgent.id;
+    }
+
     const info = db
       .prepare(
-        `INSERT INTO articles (topic_id, niche_id, cpa_offer_id, title, status, current_stage, source_context)
-         VALUES (?, ?, ?, ?, 'queued', 0, ?)`,
+        `INSERT INTO articles (topic_id, niche_id, cpa_offer_id, agent_id, title, status, current_stage, source_context)
+         VALUES (?, ?, ?, ?, ?, 'queued', 0, ?)`,
       )
       .run(
         topic_id ? Number(topic_id) : null,
         resolvedNicheId,
         cpa_offer_id ? Number(cpa_offer_id) : null,
+        resolvedAgentId,
         resolvedTitle,
         String(source_context || ''),
       );
@@ -418,7 +773,13 @@ function buildApiRouter(): express.Router {
     }
 
     const created = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(
+        `SELECT a.*, n.name as niche_name, ag.name as agent_name
+         FROM articles a
+         JOIN niches n ON n.id = a.niche_id
+         LEFT JOIN ai_agents ag ON ag.id = a.agent_id
+         WHERE a.id = ?`,
+      )
       .get(articleId);
     res.status(202).json(created);
   });
@@ -461,7 +822,7 @@ function buildApiRouter(): express.Router {
     const resume = mode !== 'restart';
     void runArticlePipeline(id, { resume });
     const updated = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(id);
     res.status(202).json(updated);
   });
@@ -521,7 +882,7 @@ function buildApiRouter(): express.Router {
     );
 
     const updated = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(id);
     res.json(updated);
   });

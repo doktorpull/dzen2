@@ -1,5 +1,6 @@
 import {
   BookOpenText,
+  Bot,
   Compass,
   FileText,
   Link2,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch, setAuthToken } from './api';
+import { AgentsView } from './components/AgentsView';
 import { CpaOffersView } from './components/CpaOffersView';
 import { LoginView } from './components/LoginView';
 import { PipelineWorkspaceView } from './components/PipelineWorkspaceView';
@@ -21,14 +23,27 @@ import { PromptsView } from './components/PromptsView';
 import { RagLibraryView } from './components/RagLibraryView';
 import { SettingsView } from './components/SettingsView';
 import { TopicsRadarView } from './components/TopicsRadarView';
-import type { AppSettings, Article, CpaOffer, Niche, PromptItem, ProviderStatus, RagSample, Topic } from './types';
+import type {
+  AiAgent,
+  AppSettings,
+  Article,
+  AvailableModelGroup,
+  CpaOffer,
+  Niche,
+  PromptItem,
+  ProviderStatus,
+  RagSample,
+  TextProviderId,
+  Topic,
+} from './types';
 
-type ActiveSection = 'topics' | 'pipeline' | 'prompts' | 'rag' | 'cpa' | 'settings';
+type ActiveSection = 'topics' | 'pipeline' | 'agents' | 'prompts' | 'rag' | 'cpa' | 'settings';
 type ThemeMode = 'dark' | 'light';
 
 const SECTION_META: Record<ActiveSection, { title: string; subtitle: string }> = {
   topics: { title: 'Радар тем и ниши', subtitle: 'Модуль 1 · Быстрый запуск и скоринг трендов' },
   pipeline: { title: 'Конвейер статей', subtitle: 'Модули 2–4 · 7 этапов, 10-пт валидатор, визуал и выдача' },
+  agents: { title: 'AI агенты', subtitle: 'Персональные редакторы · .md база инструкций, модели из Настроек и песочница статей' },
   prompts: { title: 'Промты', subtitle: 'Библиотека пользовательских промтов в формате плиток' },
   rag: { title: 'Библиотека стиля RAG', subtitle: 'Эталонные тексты ниш для стилевой мимикрии' },
   cpa: { title: 'Офферы CPA', subtitle: 'Партнёрские ссылки для нативной монетизации' },
@@ -60,6 +75,13 @@ export default function App() {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [ragSamples, setRagSamples] = useState<RagSample[]>([]);
   const [articles, setArticles] = useState<Article[]>([]);
+  const [agents, setAgents] = useState<AiAgent[]>([]);
+  const [agentCreateModalOpen, setAgentCreateModalOpen] = useState(false);
+  const [modelCatalog, setModelCatalog] = useState<{
+    groups: AvailableModelGroup[];
+    defaultProvider: TextProviderId;
+    defaultModel: string;
+  } | null>(null);
   const [prompts, setPrompts] = useState<PromptItem[]>([]);
   const [promptCreateModalOpen, setPromptCreateModalOpen] = useState(false);
   const [selectedArticleId, setSelectedArticleId] = useState<number | null>(null);
@@ -79,12 +101,16 @@ export default function App() {
     setLoadingData(true);
     setLoadError('');
     try {
-      const [n, o, t, r, a, p, s] = await Promise.all([
+      const [n, o, t, r, a, ag, mc, p, s] = await Promise.all([
         apiFetch<Niche[]>('/niches'),
         apiFetch<CpaOffer[]>('/cpa-offers'),
         apiFetch<Topic[]>('/topics'),
         apiFetch<RagSample[]>('/rag-samples'),
         apiFetch<Article[]>('/articles'),
+        apiFetch<AiAgent[]>('/agents'),
+        apiFetch<{ groups: AvailableModelGroup[]; defaultProvider: TextProviderId; defaultModel: string }>(
+          '/agents/available-models',
+        ),
         apiFetch<PromptItem[]>('/prompts'),
         apiFetch<{ settings: AppSettings; providers: ProviderStatus[] }>('/settings'),
       ]);
@@ -93,6 +119,8 @@ export default function App() {
       setTopics(t);
       setRagSamples(r);
       setArticles(a);
+      setAgents(ag);
+      setModelCatalog(mc);
       setPrompts(p);
       setSettings(s.settings);
       setProviders(s.providers);
@@ -137,6 +165,7 @@ export default function App() {
     title?: string;
     cpa_offer_id?: number | null;
     source_context?: string;
+    agent_id?: number | null;
   }) {
     const created = await apiFetch<Article>('/articles/generate', {
       method: 'POST',
@@ -170,6 +199,7 @@ export default function App() {
   const navItems: Array<{ id: ActiveSection; label: string; icon: typeof Compass; count?: number }> = [
     { id: 'topics', label: 'Радар тем', icon: Compass, count: topics.length },
     { id: 'pipeline', label: 'Конвейер статей', icon: FileText, count: articles.length },
+    { id: 'agents', label: 'AI агенты', icon: Bot, count: agents.length },
     { id: 'prompts', label: 'Промты', icon: Terminal, count: prompts.length },
     { id: 'rag', label: 'Стиль RAG', icon: BookOpenText, count: ragSamples.length },
     { id: 'cpa', label: 'Офферы CPA', icon: Link2, count: offers.length },
@@ -292,6 +322,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {section === 'agents' && (
+              <button
+                type="button"
+                onClick={() => setAgentCreateModalOpen(true)}
+                className="px-4 py-2 text-xs font-medium bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Создать агента
+              </button>
+            )}
             {section === 'prompts' && (
               <button
                 type="button"
@@ -306,7 +346,7 @@ export default function App() {
               type="button"
               onClick={() => setSection('topics')}
               className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                section === 'prompts'
+                section === 'prompts' || section === 'agents'
                   ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
                   : 'bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white'
               }`}
@@ -341,6 +381,7 @@ export default function App() {
                   niches={niches}
                   offers={offers}
                   topics={topics}
+                  agents={agents}
                   onRefresh={loadAllData}
                   onStartGeneration={handleStartGeneration}
                   onNicheCreated={(n) => setNiches((prev) => [...prev, n])}
@@ -355,6 +396,23 @@ export default function App() {
                   onSelectArticle={setSelectedArticleId}
                   onRefresh={loadAllData}
                   onGoToTopics={() => setSection('topics')}
+                />
+              )}
+
+              {section === 'agents' && (
+                <AgentsView
+                  agents={agents}
+                  niches={niches}
+                  modelCatalog={modelCatalog}
+                  createModalOpen={agentCreateModalOpen}
+                  onOpenCreateModal={() => setAgentCreateModalOpen(true)}
+                  onCloseCreateModal={() => setAgentCreateModalOpen(false)}
+                  onRefresh={loadAllData}
+                  onOpenArticleInPipeline={async (article) => {
+                    await loadAllData();
+                    setSelectedArticleId(article.id);
+                    setSection('pipeline');
+                  }}
                 />
               )}
 
@@ -383,6 +441,13 @@ export default function App() {
                   onUpdated={(s, p) => {
                     setSettings(s);
                     setProviders(p);
+                    void apiFetch<{
+                      groups: AvailableModelGroup[];
+                      defaultProvider: TextProviderId;
+                      defaultModel: string;
+                    }>('/agents/available-models')
+                      .then(setModelCatalog)
+                      .catch(() => undefined);
                   }}
                 />
               )}

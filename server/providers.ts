@@ -225,6 +225,7 @@ export interface TextGenerationOptions {
   useFastModel?: boolean;
   providerOverride?: TextProviderId;
   modelOverride?: string;
+  temperature?: number;
 }
 
 export interface TextGenerationResult {
@@ -497,6 +498,9 @@ async function callGeminiModel(
   if (targetModel === 'gemini-4-hydrogen') {
     config.thinkingConfig = { thinkingLevel: opts.useFastModel ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM };
   }
+  if (typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)) {
+    config.temperature = Math.min(1.5, Math.max(0, opts.temperature));
+  }
   if (opts.jsonMode && !opts.useSearchGrounding) {
     config.responseMimeType = 'application/json';
   }
@@ -724,7 +728,7 @@ async function generateTextSingle(
     }
 
     const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, '');
-    const targetModel = provider === 'custom_openai' ? settings.custom_openai_model || cfg.defaultModel : model || cfg.defaultModel;
+    const targetModel = provider === 'custom_openai' ? model || settings.custom_openai_model || cfg.defaultModel : model || cfg.defaultModel;
 
     const isResponsesApi = baseUrl.endsWith('/responses');
     const endpoint =
@@ -745,6 +749,10 @@ async function generateTextSingle(
             { role: 'user', content: opts.prompt },
           ],
         };
+
+    if (!isResponsesApi && typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)) {
+      body.temperature = Math.min(1.5, Math.max(0, opts.temperature));
+    }
 
     const wormsoftSupportsJson =
       provider === 'wormsoft' &&
@@ -846,6 +854,9 @@ async function generateTextSingle(
         body: JSON.stringify({
           model: targetModel,
           max_tokens: 4096,
+          ...(typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)
+            ? { temperature: Math.min(1, Math.max(0, opts.temperature)) }
+            : {}),
           system: opts.systemInstruction,
           messages: [{ role: 'user', content: opts.prompt }],
         }),
@@ -890,7 +901,14 @@ async function generateTextSingle(
         },
         body: JSON.stringify({
           modelUri,
-          completionOptions: { stream: false, temperature: 0.6, maxTokens: '3500' },
+          completionOptions: {
+            stream: false,
+            temperature:
+              typeof opts.temperature === 'number' && Number.isFinite(opts.temperature)
+                ? Math.min(1, Math.max(0, opts.temperature))
+                : 0.6,
+            maxTokens: '3500',
+          },
           messages: [
             { role: 'system', text: opts.systemInstruction },
             { role: 'user', text: opts.prompt },
@@ -930,9 +948,11 @@ export async function generateText(
   const primaryProvider = opts.providerOverride || settings.text_provider;
   const primaryModel =
     opts.modelOverride ||
-    (opts.useFastModel && settings.fast_model?.trim() && !opts.providerOverride
-      ? settings.fast_model.trim()
-      : settings.text_model);
+    (opts.providerOverride && opts.providerOverride !== settings.text_provider
+      ? ''
+      : opts.useFastModel && settings.fast_model?.trim() && !opts.providerOverride
+        ? settings.fast_model.trim()
+        : settings.text_model);
 
   let primaryError: unknown;
   try {

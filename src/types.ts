@@ -157,6 +157,8 @@ export interface Article {
   telegram_message_id: string;
   error_message: string;
   source_context?: string;
+  agent_id?: number | null;
+  agent_name?: string;
   next_retry_at?: number;
   retry_attempts?: number;
   created_at: string;
@@ -199,3 +201,64 @@ export interface PromptItem {
   created_at: string;
   updated_at: string;
 }
+
+export interface AiAgentFile {
+  id: number;
+  agent_id: number;
+  filename: string;
+  content: string;
+  char_count: number;
+  is_enabled: number;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface AiAgent {
+  id: number;
+  name: string;
+  description: string;
+  system_instruction: string;
+  provider_id: TextProviderId | '';
+  model_id: string;
+  temperature: number;
+  created_at: string;
+  updated_at: string;
+  files?: AiAgentFile[];
+  files_count?: number;
+  active_files_count?: number;
+  total_instruction_chars?: number;
+}
+
+export interface AiAgentRun {
+  id: number;
+  agent_id: number;
+  niche_id: number | null;
+  niche_name?: string;
+  input_text: string;
+  extracted_urls_json: string;
+  output_markdown: string;
+  provider_used: string;
+  tokens_used: number;
+  duration_ms: number;
+  article_id: number | null;
+  created_at: string;
+}
+
+export interface AvailableModelGroup {
+  provider_id: TextProviderId;
+  provider_name: string;
+  default_model: string;
+  note: string;
+  models: string[];
+  live: boolean;
+}
+
+export interface ExtractedUrlPreview {
+  url: string;
+  ok: boolean;
+  title: string;
+  excerpt: string;
+  char_count: number;
+  error?: string;
+}
+

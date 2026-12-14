@@ -10,14 +10,22 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { apiFetch } from '../api';
-import type { CpaOffer, Niche, Topic } from '../types';
+import type { AiAgent, CpaOffer, Niche, Topic } from '../types';
 
 interface TopicsRadarViewProps {
   niches: Niche[];
   offers: CpaOffer[];
   topics: Topic[];
+  agents?: AiAgent[];
   onRefresh: () => Promise<void>;
-  onStartGeneration: (payload: { niche_id: number; topic_id?: number; title?: string; cpa_offer_id?: number | null; source_context?: string }) => Promise<void>;
+  onStartGeneration: (payload: {
+    niche_id: number;
+    topic_id?: number;
+    title?: string;
+    cpa_offer_id?: number | null;
+    source_context?: string;
+    agent_id?: number | null;
+  }) => Promise<void>;
   onNicheCreated: (niche: Niche) => void;
 }
 
@@ -39,12 +47,14 @@ export function TopicsRadarView({
   niches,
   offers,
   topics,
+  agents = [],
   onRefresh,
   onStartGeneration,
   onNicheCreated,
 }: TopicsRadarViewProps) {
   const [selectedNicheId, setSelectedNicheId] = useState<number>(niches[0]?.id || 1);
   const [selectedOfferId, setSelectedOfferId] = useState<number | ''>('');
+  const [selectedAgentId, setSelectedAgentId] = useState<number | ''>('');
   const [quickTitle, setQuickTitle] = useState('');
   const [trendFocus, setTrendFocus] = useState('');
   const [discovering, setDiscovering] = useState(false);
@@ -56,6 +66,11 @@ export function TopicsRadarView({
   const [newNicheTone, setNewNicheTone] = useState('');
   const [newNicheCpa, setNewNicheCpa] = useState('');
   const [sourceContext, setSourceContext] = useState('');
+
+  const selectedAgent = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) || null,
+    [agents, selectedAgentId],
+  );
 
   const activeNiche = useMemo(
     () => niches.find((n) => n.id === selectedNicheId) || niches[0],
@@ -86,6 +101,7 @@ export function TopicsRadarView({
         title: quickTitle.trim(),
         cpa_offer_id: selectedOfferId === '' ? null : Number(selectedOfferId),
         source_context: sourceContext.trim(),
+        agent_id: selectedAgentId === '' ? null : Number(selectedAgentId),
       });
       setQuickTitle('');
       setSourceContext('');
@@ -304,6 +320,32 @@ export function TopicsRadarView({
                 />
               </div>
 
+              {agents.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    AI агент для написания (опционально)
+                  </label>
+                  <select
+                    value={selectedAgentId}
+                    onChange={(e) => setSelectedAgentId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="">Стандартная редакция (глобальные настройки)</option>
+                    {agents.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.name} ({ag.model_id || ag.provider_id || 'модель из Настроек'})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedAgent && (
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                      Модель: {selectedAgent.provider_id || 'из Настроек'} · {selectedAgent.model_id || 'по умолчанию'} ·{' '}
+                      {selectedAgent.active_files_count ?? 0} активных .md
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="submit"
@@ -464,6 +506,7 @@ export function TopicsRadarView({
                                 topic_id: topic.id,
                                 title: topic.title,
                                 cpa_offer_id: selectedOfferId === '' ? null : Number(selectedOfferId),
+                                agent_id: selectedAgentId === '' ? null : Number(selectedAgentId),
                               })
                             }
                             className="px-2.5 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white rounded-md transition-colors inline-flex items-center gap-1"

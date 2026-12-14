@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { buildAgentInstructionBlock, extractUrlsFromText, fetchSafeUrlContent } from './agents.ts';
 import { db, getSettings } from './db.ts';
 import {
   fetchWormsoftLimits,
   generateEmbedding,
   generateText,
   isRecoverableLimitError,
+  isTextProviderConfigured,
 } from './providers.ts';
+import type { TextGenerationOptions } from './providers.ts';
 import type {
   Article,
   CpaOffer,
@@ -141,7 +144,7 @@ function updateStage(
   });
 }
 
-async function evaluateAndSave(articleId: number, markdown: string, nicheId: number, skipEmbedding = false) {
+export async function evaluateAndSave(articleId: number, markdown: string, nicheId: number, skipEmbedding = false) {
   const cleanedMd = autoCleanArticleText(markdown);
   const cleanHtml = markdownToCleanHtml(cleanedMd);
   const ragSamples = db
@@ -207,13 +210,39 @@ export async function runArticlePipeline(
     const firstPendingIdx = stages.findIndex((s) => s.status !== 'done');
     const startStageNum = firstPendingIdx >= 0 ? stages[firstPendingIdx].stage : 1;
     let totalTokens = opts.resume ? Number(article.tokens_used || 0) : 0;
-    let usedProviderLabel = `${settings.text_provider}:${settings.text_model}`;
+
+    const agentAssembly = article.agent_id ? buildAgentInstructionBlock(article.agent_id, 20000) : null;
+    const agentProviderOverride =
+      agentAssembly?.agent.provider_id && isTextProviderConfigured(agentAssembly.agent.provider_id)
+        ? agentAssembly.agent.provider_id
+        : undefined;
+    const agentModelOverride = agentAssembly?.agent.model_id?.trim() || undefined;
+    const agentTemperature =
+      agentAssembly && Number.isFinite(agentAssembly.agent.temperature)
+        ? agentAssembly.agent.temperature
+        : undefined;
+
+    let usedProviderLabel = `${agentProviderOverride || settings.text_provider}:${agentModelOverride || settings.text_model}`;
+
+    const runStageLlm = (genOpts: TextGenerationOptions) => {
+      const mergedSystem = agentAssembly
+        ? `${genOpts.systemInstruction}\n\n[ИНСТРУКЦИИ ВЫБРАННОГО AI-АГЕНТА]:\n${agentAssembly.combinedInstruction}`
+        : genOpts.systemInstruction;
+      return generateText(settings, {
+        ...genOpts,
+        systemInstruction: mergedSystem,
+        providerOverride: agentProviderOverride || genOpts.providerOverride,
+        modelOverride: agentModelOverride || genOpts.modelOverride,
+        temperature: agentTemperature ?? genOpts.temperature,
+      });
+    };
 
     const recordGeneration = (res: TextGenerationResult) => {
       totalTokens += Number(res.tokensUsed) || 0;
-      usedProviderLabel = res.fallbackFrom
+      const baseLabel = res.fallbackFrom
         ? `${res.providerUsed} (резерв вместо ${res.fallbackFrom})`
         : res.providerUsed;
+      usedProviderLabel = agentAssembly ? `${baseLabel} · агент «${agentAssembly.agent.name}»` : baseLabel;
     };
 
     db.prepare(`
@@ -226,8 +255,24 @@ export async function runArticlePipeline(
     ? `CPA-оффер: "${cpaOffer.title}" (ссылка: ${cpaOffer.affiliate_url}, анкор: "${cpaOffer.anchor_text}", тезис: ${cpaOffer.pitch_hint})`
     : 'CPA-оффер не привязан — предусмотри место под полезный вывод без навязчивой рекламы.';
   const targetChars = settings.target_char_count || 4500;
-  const sourceContextBlock = article.source_context?.trim()
-    ? `\n\nКОНТЕКСТ ИСТОЧНИКА / ФАКТЫ / ОПИСАНИЕ КОНКУРЕНТА:\n${article.source_context}\n(Обязательно интегрируй эти данные, характеристики и тезисы в статью).`
+
+  let enrichedSourceContext = (article.source_context || '').trim();
+  if (enrichedSourceContext) {
+    const urlsInSource = extractUrlsFromText(enrichedSourceContext);
+    if (urlsInSource.length > 0) {
+      const extracted = await Promise.all(urlsInSource.map((u) => fetchSafeUrlContent(u)));
+      const urlTexts = extracted
+        .filter((item) => item.ok && item.excerpt)
+        .map((item) => `[Извлечено со страницы ${item.url} (${item.title})]:\n${item.excerpt.slice(0, 4500)}`)
+        .join('\n\n');
+      if (urlTexts) {
+        enrichedSourceContext = `${enrichedSourceContext}\n\n${urlTexts}`;
+      }
+    }
+  }
+
+  const sourceContextBlock = enrichedSourceContext
+    ? `\n\nКОНТЕКСТ ИСТОЧНИКА / ФАКТЫ / ОПИСАНИЕ КОНКУРЕНТА:\n${enrichedSourceContext}\n(Обязательно интегрируй эти данные, характеристики и тезисы в статью).`
     : '';
 
   const intentPromptBlock = settings.intent_matching_enabled
@@ -259,7 +304,7 @@ export async function runArticlePipeline(
         const t0 = Date.now();
         updateStage(articleId, stages, 0, { status: 'running' });
 
-        const batchRes = await generateText(settings, {
+        const batchRes = await runStageLlm({
           systemInstruction:
             'Ты — Стратег, SEO-оптимизатор и Архитектор редакции Дзена. За один проход подготовь бриф, SEO-ядро (без кликбейта) и детальный план статьи по разделам H2/H3 с конкретикой. Отвечай строго JSON-объектом.',
           prompt: `Тема: "${article.title}" | Ниша: "${niche.name}" | Тон: ${niche.default_tone}
@@ -353,7 +398,7 @@ ${cpaContext}${sourceContextBlock}${intentPromptBlock}${humanizerPromptBlock}
         // Если на resume этапы 1 и 2 уже готовы, но этап 3 ещё не выполнен
         const t0 = Date.now();
         updateStage(articleId, stages, 2, { status: 'running' });
-        const architectRes = await generateText(settings, {
+        const architectRes = await runStageLlm({
           systemInstruction:
             'Ты — Архитектор лонгридов для Дзена. Составь логическую структуру статьи под целевой объём ~4500 знаков.',
           prompt: `Заголовок: "${finalTitle}" (~${targetChars} зн.). Бриф: ${JSON.stringify(strategistBrief)}. SEO: ${JSON.stringify(seoCore)}. Дай план H2/H3 с цифрами и кейсами.`,
@@ -379,7 +424,7 @@ ${cpaContext}${sourceContextBlock}${intentPromptBlock}${humanizerPromptBlock}
       if (!opts.resume || stages[0].status !== 'done' || !strategistBrief.angle) {
         const t0 = Date.now();
         updateStage(articleId, stages, 0, { status: 'running' });
-        const strategistRes = await generateText(settings, {
+        const strategistRes = await runStageLlm({
           systemInstruction:
             'Ты — Стратег контент-редакции Дзена. Определи острый угол подачи, целевую эмоцию, крючок для первых 3 абзацев и точку нативного входа CPA-оффера. Отвечай строго JSON-объектом.',
           prompt: `Тема статьи: "${article.title}"
@@ -421,7 +466,7 @@ ${cpaContext}
       if (!opts.resume || stages[1].status !== 'done' || !seoCore.final_title) {
         const t0 = Date.now();
         updateStage(articleId, stages, 1, { status: 'running' });
-        const seoRes = await generateText(settings, {
+        const seoRes = await runStageLlm({
           systemInstruction:
             'Ты — SEO-оптимизатор для Дзена. Собери семантическое ядро (ВЧ, СЧ, НЧ, LSI) и метаданные статьи без кликбейта. Отвечай строго JSON.',
           prompt: `Исходная тема: "${article.title}"
@@ -483,7 +528,7 @@ ${cpaContext}
       if (!opts.resume || stages[2].status !== 'done' || !architectPlan.trim()) {
         const t0 = Date.now();
         updateStage(articleId, stages, 2, { status: 'running' });
-        const architectRes = await generateText(settings, {
+        const architectRes = await runStageLlm({
           systemInstruction:
             'Ты — Архитектор лонгридов для Дзена. Составь логическую структуру статьи под целевой объём ~4500 знаков. Первые 3 абзаца должны сразу вводить в конкретную ситуацию или конфликт без вводной «воды».',
           prompt: `Заголовок: "${finalTitle}"
@@ -533,7 +578,7 @@ SEO-ядро: ${JSON.stringify(seoCore)}
         updateStage(articleId, stages, 3, { status: 'running' });
 
         const compactRag = buildCompactRagBlock(ragSamples, 350);
-        const economyRes = await generateText(settings, {
+        const economyRes = await runStageLlm({
           systemInstruction: `Ты — опытный автор и редактор Дзена. Напиши сразу чистовой, живой человеческий текст в Markdown (##, ###, абзацы, списки - ; БЕЗ H1 и HTML-тегов).
 Объём: 3800–5100 знаков с пробелами.
 ЗАПРЕЩЕНО (0 вхождений): ${BANNED_CLICHES.join(', ')}.
@@ -598,7 +643,7 @@ ${cpaAnchorInstruction}${sourceContextBlock}${humanizerPromptBlock}
       if (!opts.resume || stages[3].status !== 'done' || !draftText.trim()) {
         const t0 = Date.now();
         updateStage(articleId, stages, 3, { status: 'running' });
-        const writerRes = await generateText(settings, {
+        const writerRes = await runStageLlm({
           systemInstruction: `Ты — автор-практик в Дзене. Пиши живым русским языком в Markdown (только ## и ### заголовки, абзацы, списки - ).
 ЗАПРЕЩЕНО использовать HTML-теги вроде <div>, <span>.
 Объём статьи должен быть от 3800 до 5000 знаков с пробелами.
@@ -639,7 +684,7 @@ ${cpaAnchorInstruction}${sourceContextBlock}${humanizerPromptBlock}
           const compactRag = buildCompactRagBlock(ragSamples, 550);
           const detectedInDraft = BANNED_CLICHES.filter((c) => draftText.toLowerCase().includes(c));
 
-          const combinedRes = await generateText(settings, {
+          const combinedRes = await runStageLlm({
             systemInstruction: `Ты — опытный редактор-стилист, «инжектор человечности» и фактчекер для Дзена.
 1. Перепиши черновик так, чтобы он звучал как искренний, живой текст человека, сохранив факты и ссылки.
 ЗАПРЕТ (0 вхождений): ${BANNED_CLICHES.join(', ')}.
@@ -688,7 +733,7 @@ ${draftText}`,
           // Если на resume этап 5 уже был готов, запускаем отдельно этап 6
           const t0 = Date.now();
           updateStage(articleId, stages, 5, { status: 'running' });
-          const factRes = await generateText(settings, {
+          const factRes = await runStageLlm({
             systemInstruction:
               'Ты — строгий фактчекер редакции. Проверь текст на сомнительные цифры и риски. Верни JSON-массив флагов (или []).',
             prompt: `Ниша: "${niche.name}". Проверь текст:\n${stylistText}\nФормат: [{"claim":"","severity":"high|medium|low","reason":"","suggestion":""}]`,
@@ -728,7 +773,7 @@ ${draftText}`,
 
           const detectedInDraft = BANNED_CLICHES.filter((c) => draftText.toLowerCase().includes(c));
 
-          const stylistRes = await generateText(settings, {
+          const stylistRes = await runStageLlm({
             systemInstruction: `Ты — опытный редактор-стилист и «инжектор человечности» для Дзена.
 Перепиши черновик так, чтобы он звучал как искренний, живой текст человека, сохранив все факты и ссылки.
 
@@ -769,7 +814,7 @@ ${draftText}`,
         if (!opts.resume || stages[5].status !== 'done') {
           const t0 = Date.now();
           updateStage(articleId, stages, 5, { status: 'running' });
-          const factRes = await generateText(settings, {
+          const factRes = await runStageLlm({
             systemInstruction:
               'Ты — строгий фактчекер редакции. Проверь текст на сомнительные цифры, неподтверждённые законы/ставки, медицинские/финансовые риски и возможные галлюцинации. Отвечай JSON-массивом объектов-флагов для ручной проверки редактором (если всё чисто — верни пустой массив []).',
             prompt: `Ниша: "${niche.name}"
@@ -824,7 +869,7 @@ ${stylistText}
     } else if (mode === 'balanced' && preReport.cliche_matches.length === 0 && preReport.passed_count >= 8) {
       editorSkipped = true;
     } else {
-      const editorRes = await generateText(settings, {
+      const editorRes = await runStageLlm({
         systemInstruction: `Ты — выпускающий редактор Дзена. Сделай финальную вычитку текста: проверь первые 3 абзаца на силу вовлечения, убедись в отсутствии штампов (${BANNED_CLICHES.slice(0, 15).join(', ')}), сохрани партнёрскую ссылку, держи объём 3800–5200 знаков и верни чистый Markdown статьи без комментариев от себя.`,
         prompt: `Отредактируй финальный текст статьи "${finalTitle}":\n\n${preCleaned}`,
       });
@@ -862,7 +907,7 @@ ${stylistText}
     db.prepare(`UPDATE articles SET next_retry_at = 0, retry_attempts = 0 WHERE id = ?`).run(articleId);
 
     const updatedArticle = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(articleId) as Article;
     pipelineEmitter.emit(`article:${articleId}`, {
       type: 'complete',
@@ -907,7 +952,7 @@ ${stylistText}
       `).run(JSON.stringify(stages), pauseNote, nextRetryAt, currentAttempts + 1, usedProviderLabel, totalTokens, articleId);
 
       const pausedArticle = db
-        .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+        .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
         .get(articleId) as Article | undefined;
 
       pipelineEmitter.emit(`article:${articleId}`, {
@@ -931,7 +976,7 @@ ${stylistText}
     `).run(JSON.stringify(stages), cleanMessage, usedProviderLabel, totalTokens, articleId);
 
     const failedArticle = db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(articleId) as Article | undefined;
 
     pipelineEmitter.emit(`article:${articleId}`, {
@@ -961,7 +1006,7 @@ export async function rerunArticleStage(
   if (action === 'auto_clean') {
     await evaluateAndSave(articleId, article.final_markdown || article.stylist_text || article.draft_text, niche.id);
     return db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(articleId) as Article;
   }
 
@@ -979,7 +1024,7 @@ export async function rerunArticleStage(
       articleId,
     );
     return db
-      .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+      .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
       .get(articleId) as Article;
   }
 
@@ -1003,6 +1048,6 @@ export async function rerunArticleStage(
   }
 
   return db
-    .prepare(`SELECT a.*, n.name as niche_name FROM articles a JOIN niches n ON n.id = a.niche_id WHERE a.id = ?`)
+    .prepare(`SELECT a.*, n.name as niche_name, ag.name as agent_name FROM articles a JOIN niches n ON n.id = a.niche_id LEFT JOIN ai_agents ag ON ag.id = a.agent_id WHERE a.id = ?`)
     .get(articleId) as Article;
 }

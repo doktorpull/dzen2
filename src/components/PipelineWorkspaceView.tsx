@@ -323,6 +323,12 @@ export function PipelineWorkspaceView({
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <span>{item.niche_name}</span>
+                  {item.agent_name && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-slate-700 dark:text-slate-300">агент: {item.agent_name}</span>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span className={st.cls}>{st.label}</span>
                   {rep && (
