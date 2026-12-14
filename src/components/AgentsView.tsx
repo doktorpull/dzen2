@@ -414,9 +414,9 @@ export function AgentsView({
 
   const activeRunHtml = useMemo(() => {
     if (!activeRun) return '';
-    return activeRun.output_html && activeRun.output_html.trim()
-      ? activeRun.output_html
-      : markdownToFullHtml(activeRun.output_markdown);
+    return activeRun.output_markdown && activeRun.output_markdown.trim()
+      ? markdownToFullHtml(activeRun.output_markdown)
+      : activeRun.output_html || '';
   }, [activeRun]);
 
   // Синхронизируем форму редактора при смене выбранного агента

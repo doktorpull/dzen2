@@ -270,6 +270,125 @@ export async function testDleConnection(): Promise<{
   }
 }
 
+export interface ParsedDleArticleData {
+  title: string;
+  metaTitle: string;
+  shortStoryHtml: string;
+  metaDescription: string;
+  metaKeywords: string;
+  fullStoryMarkdown: string;
+}
+
+function cleanSeoValue(raw: string): string {
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1$2')
+    .replace(/^["'«]+|["'»]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractDleSeoAndBody(rawMarkdown: string): ParsedDleArticleData {
+  const rawMd = (rawMarkdown || '').trim();
+  const lines = rawMd.split(/\r?\n/);
+
+  let seoTitle = '';
+  let seoDescription = '';
+  let seoKeywords = '';
+  const keptLines: string[] = [];
+
+  for (const line of lines) {
+    const normalized = line
+      .trim()
+      .replace(/^[#>*\-\s]+/, '')
+      .replace(/\*\*|__|`/g, '')
+      .trim();
+
+    const titleMatch = normalized.match(/^(?:seo[\s_-]*title|meta[\s_-]*title|заголовок\s+seo)\s*[:：]\s*(.+)$/i);
+    if (titleMatch) {
+      const val = cleanSeoValue(titleMatch[1]);
+      if (val && !seoTitle) seoTitle = val;
+      continue;
+    }
+
+    const descrMatch = normalized.match(/^(?:seo[\s_-]*description|seo[\s_-]*descr|meta[\s_-]*description|описание\s+seo)\s*[:：]\s*(.+)$/i);
+    if (descrMatch) {
+      const val = cleanSeoValue(descrMatch[1]);
+      if (val && !seoDescription) seoDescription = val;
+      continue;
+    }
+
+    const keyMatch = normalized.match(/^(?:seo[\s_-]*key(?:word)?s?|meta[\s_-]*keywords?|ключевые\s+слова(?:\s+seo)?)\s*[:：]\s*(.+)$/i);
+    if (keyMatch) {
+      const val = cleanSeoValue(keyMatch[1]);
+      if (val) {
+        seoKeywords = seoKeywords ? `${seoKeywords}, ${val}` : val;
+      }
+      continue;
+    }
+
+    keptLines.push(line);
+  }
+
+  // Убираем пустые строки и разделитель ---, оставшиеся после удаления SEO-шапки
+  while (keptLines.length > 0 && (!keptLines[0].trim() || /^-{3,}$/.test(keptLines[0].trim()))) {
+    keptLines.shift();
+  }
+  while (keptLines.length > 0 && (!keptLines[keptLines.length - 1].trim() || /^-{3,}$/.test(keptLines[keptLines.length - 1].trim()))) {
+    keptLines.pop();
+  }
+
+  let bodyMd = keptLines.join('\n').trim() || rawMd;
+  const bodyLines = bodyMd.split(/\r?\n/);
+  let fallbackTitle = 'Новость';
+
+  if (bodyLines[0]?.trim().match(/^#\s+/)) {
+    fallbackTitle = bodyLines[0].replace(/^#\s+/, '').trim().slice(0, 190) || fallbackTitle;
+    const withoutH1 = bodyLines.slice(1).join('\n').trim();
+    if (withoutH1) {
+      bodyMd = withoutH1;
+    }
+  } else {
+    const first = bodyLines.find((l) => l.trim().length > 0)?.trim() || '';
+    if (first) {
+      fallbackTitle = first.replace(/[*_`#]/g, '').trim().slice(0, 160) || fallbackTitle;
+    }
+  }
+
+  const finalTitle = (seoTitle || fallbackTitle).slice(0, 190);
+  const finalMetaTitle = (seoTitle || finalTitle).slice(0, 190);
+
+  // Если есть SEO Description — подставляем его и в Краткое описание (short_story), и в Метатег Description (descr)
+  let shortStoryHtml = '';
+  let metaDescription = '';
+  if (seoDescription) {
+    shortStoryHtml = markdownToCleanHtml(seoDescription, { blockSpacing: true });
+    metaDescription = seoDescription.slice(0, 300);
+  } else {
+    const bodyParagraphs = bodyMd
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter((p) => p && !p.startsWith('#') && !p.startsWith('```'));
+    const shortMd = bodyParagraphs.slice(0, 2).join('\n\n') || bodyMd.slice(0, 600);
+    shortStoryHtml = markdownToCleanHtml(shortMd, { blockSpacing: true });
+    metaDescription = shortMd
+      .replace(/[#*_`>\[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300);
+  }
+
+  return {
+    title: finalTitle,
+    metaTitle: finalMetaTitle,
+    shortStoryHtml,
+    metaDescription,
+    metaKeywords: seoKeywords.slice(0, 500),
+    fullStoryMarkdown: bodyMd,
+  };
+}
+
 export async function publishMarkdownToDle(params: {
   markdown: string;
   htmlOverride?: string;
@@ -302,31 +421,12 @@ export async function publishMarkdownToDle(params: {
     return { ok: false, postId: '', postUrl: '', title: '', error: 'Пустой текст статьи для публикации.' };
   }
 
-  const lines = rawMd.split('\n');
-  let title = 'Новость';
-  let bodyMd = rawMd;
-  if (lines[0]?.trim().startsWith('#')) {
-    title = lines[0].replace(/^#+\s*/, '').trim().slice(0, 190) || title;
-    bodyMd = lines.slice(1).join('\n').trim() || rawMd;
-  } else {
-    const first = lines.find((l) => l.trim().length > 0)?.trim() || '';
-    if (first) title = first.replace(/[*_`#]/g, '').slice(0, 160);
-  }
-
-  const fullStoryHtml = (params.htmlOverride && params.htmlOverride.trim()) || markdownToCleanHtml(bodyMd);
-
-  // Для short_story берём первые 1–2 абзаца в чистом HTML, чтобы в ленте DLE выглядело аккуратно
-  const bodyParagraphs = bodyMd
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter((p) => p && !p.startsWith('#') && !p.startsWith('```'));
-  const shortMd = bodyParagraphs.slice(0, 2).join('\n\n') || bodyMd.slice(0, 600);
-  const shortStoryHtml = markdownToCleanHtml(shortMd);
-  const plainDescr = shortMd
-    .replace(/[#*_`>\[\]()]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
+  const parsed = extractDleSeoAndBody(rawMd);
+  const title = parsed.title;
+  const fullStoryHtml =
+    (params.htmlOverride && params.htmlOverride.trim()) ||
+    markdownToCleanHtml(parsed.fullStoryMarkdown, { blockSpacing: true });
+  const finalKeywords = parsed.metaKeywords || (params.tags || []).join(', ');
 
   const category = (params.category || cfg.default_category || '1')
     .replace(/[^\d,]/g, '')
@@ -352,13 +452,13 @@ export async function publishMarkdownToDle(params: {
         },
         body: JSON.stringify({
           title,
-          short_story: shortStoryHtml,
+          short_story: parsed.shortStoryHtml,
           full_story: fullStoryHtml,
           category,
           tags: (params.tags || []).join(', '),
-          metatitle: title,
-          descr: plainDescr,
-          keywords: (params.tags || []).join(', '),
+          metatitle: parsed.metaTitle,
+          descr: parsed.metaDescription,
+          keywords: finalKeywords,
           author: params.author || cfg.author || 'admin',
           approve: params.approve !== undefined ? (params.approve ? 1 : 0) : cfg.approve,
           allow_main: params.allowMain !== undefined ? (params.allowMain ? 1 : 0) : cfg.allow_main,

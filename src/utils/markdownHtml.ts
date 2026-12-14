@@ -200,5 +200,22 @@ export function markdownToFullHtml(markdown: string): string {
     }
   }
 
-  return htmlParts.join('\n');
+  if (htmlParts.length <= 1) {
+    return htmlParts.join('\n');
+  }
+
+  const spaced: string[] = [];
+  for (let idx = 0; idx < htmlParts.length; idx++) {
+    const cur = htmlParts[idx];
+    if (idx > 0) {
+      const prev = htmlParts[idx - 1];
+      const prevIsHeading = /^<h[1-6][\s>]/i.test(prev);
+      const isHr = /^<hr\s*\/?>$/i.test(prev) || /^<hr\s*\/?>$/i.test(cur);
+      if (!prevIsHeading && !isHr) {
+        spaced.push('<p><br></p>');
+      }
+    }
+    spaced.push(cur);
+  }
+  return spaced.join('\n');
 }

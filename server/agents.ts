@@ -518,7 +518,6 @@ export async function publishAgentRunToDle(
 
   const res = await publishMarkdownToDle({
     markdown: run.output_markdown,
-    htmlOverride: run.output_html || markdownToCleanHtml(run.output_markdown),
     category: categoryOverride,
     sourceUrl: run.rss_item_url || '',
   });
@@ -647,7 +646,7 @@ ${nicheBlock}
     temperature: Number.isFinite(agent.temperature) ? agent.temperature : 0.7,
   });
   const durationMs = Date.now() - startedAt;
-  const outputHtml = markdownToCleanHtml(gen.text);
+  const outputHtml = markdownToCleanHtml(gen.text, { blockSpacing: true });
 
   const info = db
     .prepare(

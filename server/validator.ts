@@ -243,7 +243,27 @@ function splitTableRow(line: string): string[] {
     .map((cell) => cell.trim());
 }
 
-export function markdownToCleanHtml(markdown: string): string {
+function joinHtmlBlocks(htmlParts: string[], blockSpacing: boolean): string {
+  if (!blockSpacing || htmlParts.length <= 1) {
+    return htmlParts.join('\n');
+  }
+  const spaced: string[] = [];
+  for (let idx = 0; idx < htmlParts.length; idx++) {
+    const cur = htmlParts[idx];
+    if (idx > 0) {
+      const prev = htmlParts[idx - 1];
+      const prevIsHeading = /^<h[1-6][\s>]/i.test(prev);
+      const isHr = /^<hr\s*\/?>$/i.test(prev) || /^<hr\s*\/?>$/i.test(cur);
+      if (!prevIsHeading && !isHr) {
+        spaced.push('<p><br></p>');
+      }
+    }
+    spaced.push(cur);
+  }
+  return spaced.join('\n');
+}
+
+export function markdownToCleanHtml(markdown: string, options?: { blockSpacing?: boolean }): string {
   const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
   const htmlParts: string[] = [];
   let i = 0;
@@ -378,7 +398,7 @@ export function markdownToCleanHtml(markdown: string): string {
     }
   }
 
-  return htmlParts.join('\n');
+  return joinHtmlBlocks(htmlParts, Boolean(options?.blockSpacing));
 }
 
 export function runFinalValidator(
