@@ -74,7 +74,13 @@ function buildApiRouter(): express.Router {
   api.use(express.json({ limit: '5mb' }));
 
   api.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'dzen-ai-studio' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      service: 'dzen-ai-studio',
+      version: '2.2.0',
+      features: ['agents', 'agent-tasks-rss', 'dle-17.1', 'html-tab'],
+    });
   });
 
   // ------------------------------------------------------------------
@@ -1229,12 +1235,28 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use('/dzen', express.static(distDir, { redirect: false }));
-    app.use('/', express.static(distDir, { redirect: false }));
+    const staticOptions = {
+      redirect: false,
+      index: false as const,
+      setHeaders: (res: express.Response, filePath: string) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    };
+    app.use('/dzen', express.static(distDir, staticOptions));
+    app.use('/', express.static(distDir, staticOptions));
 
     const sendSpa = (_req: express.Request, res: express.Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Frontend build not found.');
