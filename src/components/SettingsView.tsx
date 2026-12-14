@@ -920,7 +920,7 @@ export function SettingsView({ settings, providers, onUpdated }: SettingsViewPro
             </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Запустите <span className="font-mono text-slate-900 dark:text-slate-200">docker compose up -d --build</span> на сервере, затем добавьте блок в конфигурацию Nginx домена <span className="font-mono text-slate-900 dark:text-slate-200">igrovoikompas.ru</span>:
+            Запустите <span className="font-mono text-slate-900 dark:text-slate-200">docker compose up -d --build</span> на сервере, затем добавьте блок в конфигурацию Nginx вашего домена:
           </p>
           <pre className="p-3 bg-slate-950 border border-slate-800 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto leading-relaxed">
             {NGINX_SNIPPET}

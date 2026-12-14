@@ -7,14 +7,29 @@ import { createServer as createViteServer } from 'vite';
 import {
   MAX_AGENT_FILES,
   MAX_AGENT_FILE_CHARS,
+  createAgentTask,
+  deleteAgentTask,
   extractUrlsFromText,
+  fetchSafeRssFeedItems,
   fetchSafeUrlContent,
   getAgentWithFiles,
   getAvailableProviderModels,
+  isAgentQueueRunning,
+  listAgentTasks,
   listAgentsWithFiles,
   promoteRunToPipeline,
+  publishAgentRunToDle,
+  runAgentQueueSequentially,
   runAgentSandbox,
+  startAgentTaskWatchdog,
+  updateAgentTask,
 } from './server/agents.ts';
+import {
+  buildDle17PluginZipBuffer,
+  getDlePublicConfig,
+  testDleConnection,
+  updateDleConfig,
+} from './server/dle.ts';
 import {
   clearSessionCookie,
   createSessionToken,
@@ -384,6 +399,40 @@ function buildApiRouter(): express.Router {
     }
   });
 
+  api.post('/agents/rss-preview', async (req, res) => {
+    try {
+      const { rss_urls, rss_keywords } = (req.body || {}) as { rss_urls?: string[]; rss_keywords?: string };
+      const result = await fetchSafeRssFeedItems(Array.isArray(rss_urls) ? rss_urls : [], String(rss_keywords || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Ошибка проверки RSS-ленты.' });
+    }
+  });
+
+  api.get('/agents/dle/config', (_req, res) => {
+    res.json(getDlePublicConfig());
+  });
+
+  api.put('/agents/dle/config', (req, res) => {
+    res.json(updateDleConfig(req.body || {}));
+  });
+
+  api.post('/agents/dle/test', async (_req, res) => {
+    const result = await testDleConnection();
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  api.get('/agents/dle-plugin/download', async (_req, res) => {
+    try {
+      const zipBuffer = await buildDle17PluginZipBuffer();
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="dzen-ai-publisher-dle17.zip"');
+      res.send(zipBuffer);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Не удалось собрать архив плагина.' });
+    }
+  });
+
   api.get('/agents', (_req, res) => {
     res.json(listAgentsWithFiles());
   });
@@ -674,6 +723,66 @@ function buildApiRouter(): express.Router {
       res.status(201).json(article);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Не удалось сохранить статью в конвейер.' });
+    }
+  });
+
+  api.post('/agents/:id/runs/:runId/publish-dle', async (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const runId = Number(req.params.runId);
+      const { category } = (req.body || {}) as { category?: string };
+      const updatedRun = await publishAgentRunToDle(agentId, runId, category);
+      res.json(updatedRun);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Ошибка публикации в DLE 17.1.' });
+    }
+  });
+
+  // Последовательная очередь заданий агента
+  api.get('/agents/:id/tasks', (req, res) => {
+    const agentId = Number(req.params.id);
+    res.json({
+      tasks: listAgentTasks(agentId),
+      queueRunning: isAgentQueueRunning(agentId),
+    });
+  });
+
+  api.post('/agents/:id/tasks', (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const task = createAgentTask(agentId, req.body || {});
+      res.status(201).json(task);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Не удалось создать задание.' });
+    }
+  });
+
+  api.patch('/agents/:id/tasks/:taskId', (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const taskId = Number(req.params.taskId);
+      const tasks = updateAgentTask(agentId, taskId, req.body || {});
+      res.json({ tasks, queueRunning: isAgentQueueRunning(agentId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Не удалось обновить задание.' });
+    }
+  });
+
+  api.delete('/agents/:id/tasks/:taskId', (req, res) => {
+    const agentId = Number(req.params.id);
+    const taskId = Number(req.params.taskId);
+    const tasks = deleteAgentTask(agentId, taskId);
+    res.json({ tasks, queueRunning: isAgentQueueRunning(agentId) });
+  });
+
+  api.post('/agents/:id/tasks/run-queue', async (req, res) => {
+    try {
+      const agentId = Number(req.params.id);
+      const { task_id } = (req.body || {}) as { task_id?: number };
+      const result = await runAgentQueueSequentially(agentId, task_id ? Number(task_id) : undefined);
+      res.status(result.started ? 202 : 200).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Не удалось запустить очередь заданий.' });
     }
   });
 
@@ -1140,6 +1249,7 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Dzen AI Studio server listening on http://0.0.0.0:${PORT} (paths: / and /dzen/)`);
     startQueueWatchdog();
+    startAgentTaskWatchdog();
   });
 }
 

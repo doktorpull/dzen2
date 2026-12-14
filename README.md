@@ -1,25 +1,26 @@
-# Dzen AI Studio — Конвейер контента (Модули 1–4)
+# Dzen AI Studio — Конвейер контента и AI-агенты
 
-Веб-приложение с защищённой админ-панелью по адресу `http://igrovoikompas.ru/dzen/` для автоматизации создания, «очеловечивания», проверки и подготовки статей для Дзена.
+Веб-приложение с защищённой админ-панелью по адресу `https://your-domain.com/dzen/` для автоматизации создания, «очеловечивания», проверки и подготовки статей для Дзена, а также работы AI-агентов с RSS-парсингом и автопубликацией в DataLife Engine (DLE 17.1).
 
 ## Возможности
-- **Модуль 1 (Радар тем):** предустановленные ТОП-10 ниш (с ориентирами RPM и времени чтения) + свои ниши, быстрый запуск по теме и живой парсинг трендов (Google Trends RU / Google News RSS + Search Grounding) со скорингом.
-- **Модуль 2 (7-этапный пайплайн и 10-пт Валидатор):** *Стратег → SEO-оптимизатор → Архитектор → Писатель → Детектор + Стилист + Инжектор человечности → Фактчекер → Редактор*, библиотека стиля RAG, справочник CPA-офферов и детерминированный 10-пунктный чек-лист приёмки.
+- **Модуль 1 (Радар тем):** предустановленные ТОП-10 ниш (с ориентирами RPM и времени чтения) + свои ниши, быстрый запуск по теме/ссылке/фактуре и парсинг трендов (Google Trends RU / Google News RSS + Search Grounding) со скорингом.
+- **Модуль 2 (7-этапный пайплайн и 10-пт Валидатор):** *Стратег → SEO-оптимизатор → Архитектор → Писатель → Детектор + Стилист (+ Humanizer) + Инжектор → Фактчекер → Редактор*, анализ интентов аудитории, библиотека стиля RAG, справочник CPA-офферов и детерминированный 10-пунктный чек-лист приёмки.
 - **Модуль 3 (Визуал):** генерация не-стоковых обложек (`16:9`) и внутренних иллюстраций (`4:3`).
-- **Модуль 4 (Выдача и публикация):** режим по умолчанию **«Копирование с вёрсткой»** (HTML-буфер, `.docx`, `.md`, `.html`, `.zip`-архив картинок) и опциональная отправка в Telegram-канал для `@zen_sync_bot` по тумблеру в админке.
-- **Мультипровайдерность:** серверный адаптер для Gemini, Z.ai (Zhipu GLM + CogView), Ollama (локально / self-hosted), OpenRouter, DeepSeek, OpenAI, Groq, Qwen, Mistral, xAI Grok, Together AI, Anthropic Claude, YandexGPT, кастомных OpenAI-совместимых API и Kandinsky.
+- **Модуль 4 (Выдача и публикация):** копирование с вёрсткой (HTML-буфер, `.docx`, `.md`, `.html`, `.zip`-архив картинок) и опциональная отправка в Telegram-канал для `@zen_sync_bot`.
+- **AI-агенты и автопостинг:** создание агентов с текстовыми и `.md`-инструкциями, выбор модели из подключённых провайдеров, песочница (результат в **Предпросмотре**, **Markdown** и **полной HTML-вёрстке**), последовательная очередь заданий, RSS-парсер новостей и плагин автопубликации для **DLE 17.1**.
+- **Мультипровайдерность и автопродолжение очереди:** WormSoft AI (с автопаузой и продолжением при обновлении лимитов), Gemini, Z.ai, Ollama, OpenRouter, DeepSeek, OpenAI, Groq, Qwen, Mistral, xAI Grok, Together AI, Anthropic Claude, YandexGPT, кастомные OpenAI-совместимые API и Kandinsky.
 
 ---
 
 ## 1. Загрузка проекта в GitHub (`https://github.com/doktorpull/dzen2.git`)
 
-1. Скачайте архив проекта из Google AI Studio (или используйте встроенный экспорт в GitHub в панели AI Studio, если подключён аккаунт).
+1. Скачайте архив проекта или используйте встроенный экспорт в GitHub.
 2. Распакуйте проект локально и выполните в папке с проектом:
 
 ```bash
 git init
 git add .
-git commit -m "Initial commit: Dzen AI Studio (Modules 1-4)"
+git commit -m "Initial commit: Dzen AI Studio"
 git branch -M main
 git remote add origin https://github.com/doktorpull/dzen2.git
 git push -u origin main
@@ -33,7 +34,7 @@ git push -u origin main
 
 ### Требования на сервере
 - Docker и Docker Compose (`docker compose version`)
-- Nginx (для проксирования `http://igrovoikompas.ru/dzen/` на порт `8003`)
+- Nginx (для проксирования `https://your-domain.com/dzen/` на порт `8003`)
 
 ### Шаг 1. Клонирование репозитория на VPS
 
@@ -53,35 +54,22 @@ cp .env.example .env
 nano .env
 ```
 
-Обязательные параметры в `.env`:
+Основные параметры в `.env`:
 ```env
 PORT=8003
-APP_URL="http://igrovoikompas.ru/dzen/"
+APP_URL="https://your-domain.com/dzen/"
 DATA_DIR="/app/data"
 
 ADMIN_USERNAME="admin"
 ADMIN_PASSWORD="задайте_сложный_пароль"
 SESSION_SECRET="сгенерируйте_случайную_строку_64_символа"
 
-# Нужен хотя бы один текстовый провайдер (или локальная Ollama):
-GEMINI_API_KEY="ваш_ключ_gemini"
-# ZAI_API_KEY=""          # Z.ai (Zhipu GLM + CogView)
-# OLLAMA_BASE_URL="http://host.docker.internal:11434/v1" # Ollama на хосте VPS
-# OPENROUTER_API_KEY=""   # Единый ключ к 200+ моделям
-# DEEPSEEK_API_KEY=""
-# OPENAI_API_KEY=""
-# GROQ_API_KEY=""
-# QWEN_API_KEY=""
-# MISTRAL_API_KEY=""
-# XAI_API_KEY=""
-# TOGETHER_API_KEY=""
-# ANTHROPIC_API_KEY=""
-# YANDEX_API_KEY=""
-# YANDEX_FOLDER_ID=""
-# KANDINSKY_API_KEY=""
-# KANDINSKY_SECRET_KEY=""
-# TELEGRAM_BOT_TOKEN=""
-# TELEGRAM_CHANNEL_ID=""
+# Основной текстовый провайдер (или любой другой из .env.example):
+WORMSOFT_API_KEY="ваш_ключ_wormsoft"
+WORMSOFT_BASE_URL="https://ai.wormsoft.ru/api/gpt"
+
+# Опционально для автопубликации в DLE 17.1:
+# DLE_API_KEY="ваш_секретный_ключ_dle"
 ```
 
 Сгенерировать надёжный `SESSION_SECRET` можно командой:
@@ -110,9 +98,9 @@ docker compose logs -f dzen-ai-studio
 
 ---
 
-## 3. Настройка Nginx для `http://igrovoikompas.ru/dzen/`
+## 3. Настройка Nginx для `/dzen/`
 
-Откройте конфигурацию виртуального хоста `igrovoikompas.ru` (обычно `/etc/nginx/sites-available/igrovoikompas.ru` или `/etc/nginx/conf.d/igrovoikompas.ru.conf`) и добавьте внутрь блока `server { ... }` содержимое файла `nginx.dzen.conf`:
+Откройте конфигурацию виртуального хоста вашего домена (например, `/etc/nginx/sites-available/your-domain.com` или `/etc/nginx/conf.d/your-domain.com.conf`) и добавьте внутрь блока `server { ... }` содержимое файла `nginx.dzen.conf`:
 
 ```nginx
 location = /dzen {
@@ -140,16 +128,73 @@ location /dzen/ {
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-После этого админка откроется по адресу **`http://igrovoikompas.ru/dzen/`**.
+После этого админка откроется по адресу **`https://your-domain.com/dzen/`**.
 
 ---
 
 ## 4. Обновление проекта на VPS
 
-Когда вы вносите изменения в GitHub-репозиторий, обновление на сервере занимает две команды (база `./data/dzen.db` и сгенерированные картинки сохраняются в томе `./data`):
+База данных `./data/dzen.db`, настройки и сгенерированные изображения хранятся в томе `./data` и **не удаляются** при обновлении. Новые таблицы и колонки БД создаются автоматически при первом запуске новой версии.
+
+### Вариант А: обновление в Docker (рекомендуется)
+
+1. Перейдите в папку проекта и сделайте резервную копию базы данных:
+```bash
+cd /opt/projects/dzen2
+mkdir -p backups
+cp data/dzen.db "backups/dzen_$(date +%Y%m%d_%H%M%S).db"
+```
+
+2. Заберите свежий код из Git:
+```bash
+git pull origin main
+```
+*(Если на сервере были локальные изменения в отслеживаемых файлах, предварительно сохраните их через `git stash` или откатите через `git checkout -- .`.)*
+
+3. Сверьте новые переменные окружения:
+```bash
+diff -u .env.example .env || true
+```
+Если в `.env.example` появились новые переменные (например, `WORMSOFT_API_KEY`, `DLE_API_KEY`), добавьте их в `.env`:
+```bash
+nano .env
+```
+
+4. Пересоберите образ и перезапустите контейнер:
+```bash
+docker compose up -d --build
+```
+
+5. Проверьте, что приложение запустилось без ошибок:
+```bash
+curl -s http://127.0.0.1:8003/api/health
+docker compose logs --tail=50 dzen-ai-studio
+```
+
+6. При необходимости очистите старые неиспользуемые Docker-образы, чтобы освободить место на диске:
+```bash
+docker image prune -f
+```
+
+### Вариант Б: обновление без Docker (Node.js / PM2 / systemd)
 
 ```bash
 cd /opt/projects/dzen2
-git pull
+cp data/dzen.db "backups/dzen_$(date +%Y%m%d_%H%M%S).db"
+git pull origin main
+npm install
+npm run build
+# Перезапустите ваш сервис, например:
+# pm2 restart dzen-ai-studio
+# или: sudo systemctl restart dzen-ai-studio
+```
+
+### Откат в случае сбоя
+
+```bash
+cd /opt/projects/dzen2
+git log -n 5 --oneline
+git checkout <предыдущий_хэш_коммита>
+cp backups/dzen_<нужная_дата>.db data/dzen.db
 docker compose up -d --build
 ```

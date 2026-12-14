@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Globe,
   Pencil,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Send,
   Trash2,
   Upload,
   X,
@@ -24,12 +26,15 @@ import type {
   AiAgent,
   AiAgentFile,
   AiAgentRun,
+  AiAgentTask,
   Article,
   AvailableModelGroup,
   ExtractedUrlPreview,
   Niche,
   TextProviderId,
 } from '../types';
+import { markdownToFullHtml } from '../utils/markdownHtml';
+import { AgentTasksPanel } from './AgentTasksPanel';
 
 interface AgentsViewProps {
   agents: AiAgent[];
@@ -82,6 +87,24 @@ function downloadMarkdownFile(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+function downloadHtmlFile(filename: string, htmlContent: string) {
+  const fullDoc = `<!doctype html>\n<html lang="ru">\n<head>\n  <meta charset="utf-8" />\n</head>\n<body>\n${htmlContent}\n</body>\n</html>`;
+  const blob = new Blob([fullDoc], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename.endsWith('.html') ? filename : `${filename}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function getSafeExternalHref(url: string): string | null {
+  const trimmed = (url || '').trim();
+  return /^https?:\/\/[^\s<>"']+$/i.test(trimmed) ? trimmed : null;
+}
+
 function detectUrlsClient(text: string): string[] {
   const matches = text.match(/https?:\/\/[^\s<>"'`]+/gi) || [];
   const seen = new Set<string>();
@@ -126,13 +149,20 @@ async function readMdFilesFromFileList(fileList: FileList | File[]): Promise<{
 }
 
 function renderInlineFormatting(text: string): ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g);
   return tokens.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-slate-900 dark:text-slate-100">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
+      return (
+        <del key={idx} className="line-through text-slate-400">
+          {part.slice(2, -2)}
+        </del>
       );
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
@@ -142,6 +172,20 @@ function renderInlineFormatting(text: string): ReactNode[] {
         </code>
       );
     }
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-blue-700 dark:text-blue-400 underline"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
     return <Fragment key={idx}>{part}</Fragment>;
   });
 }
@@ -149,51 +193,102 @@ function renderInlineFormatting(text: string): ReactNode[] {
 function SafeMarkdownArticle({ markdown }: { markdown: string }) {
   const lines = markdown.split('\n');
   const blocks: ReactNode[] = [];
-  let listItems: string[] = [];
+  let ulItems: string[] = [];
+  let olItems: string[] = [];
 
-  const flushList = (keyPrefix: string) => {
-    if (listItems.length === 0) return;
-    blocks.push(
-      <ul key={`${keyPrefix}-list`} className="list-disc pl-5 space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
-        {listItems.map((item, i) => (
-          <li key={i} className="leading-relaxed">
-            {renderInlineFormatting(item)}
-          </li>
-        ))}
-      </ul>,
-    );
-    listItems = [];
+  const flushLists = (keyPrefix: string) => {
+    if (ulItems.length > 0) {
+      blocks.push(
+        <ul key={`${keyPrefix}-ul`} className="list-disc pl-5 space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
+          {ulItems.map((item, i) => (
+            <li key={i} className="leading-relaxed">
+              {renderInlineFormatting(item)}
+            </li>
+          ))}
+        </ul>,
+      );
+      ulItems = [];
+    }
+    if (olItems.length > 0) {
+      blocks.push(
+        <ol key={`${keyPrefix}-ol`} className="list-decimal pl-5 space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
+          {olItems.map((item, i) => (
+            <li key={i} className="leading-relaxed">
+              {renderInlineFormatting(item)}
+            </li>
+          ))}
+        </ol>,
+      );
+      olItems = [];
+    }
   };
 
-  lines.forEach((rawLine, idx) => {
-    const line = rawLine.trim();
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx].trim();
     if (!line) {
-      flushList(`b-${idx}`);
-      return;
+      flushLists(`b-${idx}`);
+      continue;
     }
-    if (/^[-*]\s+/.test(line)) {
-      listItems.push(line.replace(/^[-*]\s+/, ''));
-      return;
+    if (line.startsWith('```')) {
+      flushLists(`code-${idx}`);
+      const codeLines: string[] = [];
+      idx += 1;
+      while (idx < lines.length && !lines[idx].trim().startsWith('```')) {
+        codeLines.push(lines[idx]);
+        idx += 1;
+      }
+      blocks.push(
+        <pre key={`pre-${idx}`} className="p-3 bg-slate-100 dark:bg-slate-900 rounded-lg text-xs font-mono overflow-x-auto">
+          <code>{codeLines.join('\n')}</code>
+        </pre>,
+      );
+      continue;
     }
-    flushList(`b-${idx}`);
+    if (/^[-*+]\s+/.test(line)) {
+      if (olItems.length > 0) flushLists(`ol-${idx}`);
+      ulItems.push(line.replace(/^[-*+]\s+/, ''));
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      if (ulItems.length > 0) flushLists(`ul-${idx}`);
+      olItems.push(line.replace(/^\d+\.\s+/, ''));
+      continue;
+    }
+    flushLists(`b-${idx}`);
 
-    if (line.startsWith('### ')) {
+    const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      const content = renderInlineFormatting(hMatch[2]);
+      if (lvl === 1) {
+        blocks.push(
+          <h1 key={`h1-${idx}`} className="text-xl font-bold text-slate-900 dark:text-slate-100 pb-1">
+            {content}
+          </h1>,
+        );
+      } else if (lvl === 2) {
+        blocks.push(
+          <h2 key={`h2-${idx}`} className="text-lg font-bold text-slate-900 dark:text-slate-100 pt-3">
+            {content}
+          </h2>,
+        );
+      } else {
+        blocks.push(
+          <h3 key={`h3-${idx}`} className="text-base font-semibold text-slate-900 dark:text-slate-100 pt-2">
+            {content}
+          </h3>,
+        );
+      }
+    } else if (/^([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      blocks.push(<hr key={`hr-${idx}`} className="border-slate-200 dark:border-slate-800 my-2" />);
+    } else if (line.startsWith('>')) {
       blocks.push(
-        <h3 key={`h3-${idx}`} className="text-base font-semibold text-slate-900 dark:text-slate-100 pt-2">
-          {renderInlineFormatting(line.slice(4))}
-        </h3>,
-      );
-    } else if (line.startsWith('## ')) {
-      blocks.push(
-        <h2 key={`h2-${idx}`} className="text-lg font-bold text-slate-900 dark:text-slate-100 pt-3">
-          {renderInlineFormatting(line.slice(3))}
-        </h2>,
-      );
-    } else if (line.startsWith('# ')) {
-      blocks.push(
-        <h1 key={`h1-${idx}`} className="text-xl font-bold text-slate-900 dark:text-slate-100 pb-1">
-          {renderInlineFormatting(line.slice(2))}
-        </h1>,
+        <blockquote
+          key={`bq-${idx}`}
+          className="pl-3.5 border-l-2 border-blue-600 text-sm italic text-slate-600 dark:text-slate-300"
+        >
+          {renderInlineFormatting(line.replace(/^>\s?/, ''))}
+        </blockquote>,
       );
     } else {
       blocks.push(
@@ -202,8 +297,8 @@ function SafeMarkdownArticle({ markdown }: { markdown: string }) {
         </p>,
       );
     }
-  });
-  flushList('end');
+  }
+  flushLists('end');
 
   return <div className="space-y-3">{blocks}</div>;
 }
@@ -219,7 +314,7 @@ export function AgentsView({
   onOpenArticleInPipeline,
 }: AgentsViewProps) {
   const [selectedAgentId, setSelectedAgentId] = useState<number | null>(agents[0]?.id ?? null);
-  const [activeTab, setActiveTab] = useState<'sandbox' | 'instructions' | 'files'>('sandbox');
+  const [activeTab, setActiveTab] = useState<'sandbox' | 'tasks' | 'instructions' | 'files'>('sandbox');
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
 
@@ -270,9 +365,14 @@ export function AgentsView({
   const [runningSandbox, setRunningSandbox] = useState(false);
   const [runs, setRuns] = useState<AiAgentRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<number | null>(null);
-  const [outputViewMode, setOutputViewMode] = useState<'preview' | 'markdown'>('preview');
+  const [outputViewMode, setOutputViewMode] = useState<'preview' | 'markdown' | 'html'>('preview');
   const [copiedRun, setCopiedRun] = useState(false);
   const [promotingRunId, setPromotingRunId] = useState<number | null>(null);
+  const [publishingDleRunId, setPublishingDleRunId] = useState<number | null>(null);
+
+  // Последовательная очередь заданий и RSS
+  const [tasks, setTasks] = useState<AiAgentTask[]>([]);
+  const [queueRunning, setQueueRunning] = useState(false);
 
   const createFileInputRef = useRef<HTMLInputElement | null>(null);
   const agentFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -312,11 +412,20 @@ export function AgentsView({
     [runs, activeRunId],
   );
 
+  const activeRunHtml = useMemo(() => {
+    if (!activeRun) return '';
+    return activeRun.output_html && activeRun.output_html.trim()
+      ? activeRun.output_html
+      : markdownToFullHtml(activeRun.output_markdown);
+  }, [activeRun]);
+
   // Синхронизируем форму редактора при смене выбранного агента
   useEffect(() => {
     if (!selectedAgent) {
       setSelectedAgentId(null);
       setRuns([]);
+      setTasks([]);
+      setQueueRunning(false);
       setActiveRunId(null);
       return;
     }
@@ -338,7 +447,7 @@ export function AgentsView({
     setEditCustomModelMode(Boolean(selectedAgent.model_id && grp && !inList));
   }, [selectedAgent?.id, selectedAgent?.updated_at]);
 
-  // Загружаем историю запусков выбранного агента
+  // Загружаем историю запусков и очередь заданий выбранного агента
   useEffect(() => {
     if (!selectedAgent) return;
     let cancelled = false;
@@ -354,10 +463,44 @@ export function AgentsView({
           setActiveRunId(null);
         }
       });
+
+    apiFetch<{ tasks: AiAgentTask[]; queueRunning: boolean }>(`/agents/${selectedAgent.id}/tasks`)
+      .then((res) => {
+        if (cancelled) return;
+        setTasks(res.tasks || []);
+        setQueueRunning(Boolean(res.queueRunning));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTasks([]);
+          setQueueRunning(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, [selectedAgent?.id]);
+
+  // Автообновление очереди заданий и запусков, пока идёт последовательное выполнение
+  useEffect(() => {
+    if (!selectedAgent) return;
+    const hasRunningTask = queueRunning || tasks.some((t) => t.status === 'running');
+    if (!hasRunningTask) return;
+    const timer = setInterval(() => {
+      apiFetch<{ tasks: AiAgentTask[]; queueRunning: boolean }>(`/agents/${selectedAgent.id}/tasks`)
+        .then((res) => {
+          setTasks(res.tasks || []);
+          setQueueRunning(Boolean(res.queueRunning));
+        })
+        .catch(() => undefined);
+      apiFetch<AiAgentRun[]>(`/agents/${selectedAgent.id}/runs`)
+        .then((rows) => {
+          setRuns(rows);
+        })
+        .catch(() => undefined);
+    }, 3500);
+    return () => clearInterval(timer);
+  }, [selectedAgent?.id, queueRunning, tasks]);
 
   // При открытии создания по умолчанию подставляем основной подключённый провайдер из Настроек
   useEffect(() => {
@@ -636,6 +779,26 @@ export function AgentsView({
     }
   }
 
+  async function handlePublishRunToDle(runId: number) {
+    if (!selectedAgent) return;
+    setPublishingDleRunId(runId);
+    setError('');
+    try {
+      const updatedRun = await apiFetch<AiAgentRun>(`/agents/${selectedAgent.id}/runs/${runId}/publish-dle`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setRuns((prev) => prev.map((r) => (r.id === runId ? updatedRun : r)));
+      if (updatedRun.dle_status === 'failed' && updatedRun.dle_error) {
+        setError(updatedRun.dle_error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка публикации статьи в DLE 17.1.');
+    } finally {
+      setPublishingDleRunId(null);
+    }
+  }
+
   async function handleDeleteRun(runId: number) {
     if (!selectedAgent) return;
     try {
@@ -818,7 +981,7 @@ export function AgentsView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setActiveTab('sandbox')}
@@ -829,6 +992,17 @@ export function AgentsView({
                     }`}
                   >
                     Песочница статьи
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tasks')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      activeTab === 'tasks'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Задания и RSS ({tasks.length})
                   </button>
                   <button
                     type="button"
@@ -998,12 +1172,27 @@ export function AgentsView({
                           >
                             Markdown
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setOutputViewMode('html')}
+                            className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                              outputViewMode === 'html'
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            HTML
+                          </button>
                         </div>
 
                         <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-2">
                           <span>{activeRun.provider_used}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{activeRun.output_markdown.length.toLocaleString('ru-RU')} зн.</span>
+                          <span>
+                            {outputViewMode === 'html'
+                              ? `${activeRunHtml.length.toLocaleString('ru-RU')} HTML зн.`
+                              : `${activeRun.output_markdown.length.toLocaleString('ru-RU')} зн.`}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>{activeRun.tokens_used.toLocaleString('ru-RU')} ток.</span>
                           <span aria-hidden="true">·</span>
@@ -1014,6 +1203,10 @@ export function AgentsView({
                       <div className="p-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl max-h-[520px] overflow-y-auto">
                         {outputViewMode === 'preview' ? (
                           <SafeMarkdownArticle markdown={activeRun.output_markdown} />
+                        ) : outputViewMode === 'html' ? (
+                          <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                            <code>{activeRunHtml}</code>
+                          </pre>
                         ) : (
                           <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
                             {activeRun.output_markdown}
@@ -1021,45 +1214,111 @@ export function AgentsView({
                         )}
                       </div>
 
+                      {activeRun.dle_status === 'published' && (
+                        <div className="px-3.5 py-2 text-xs bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 rounded-lg flex flex-wrap items-center justify-between gap-2 text-emerald-800 dark:text-emerald-300">
+                          <span>Опубликовано в DLE 17.1 (ID {activeRun.dle_post_id || '—'})</span>
+                          {getSafeExternalHref(activeRun.dle_post_url) && (
+                            <a
+                              href={getSafeExternalHref(activeRun.dle_post_url)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 underline font-medium"
+                            >
+                              Открыть на сайте
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+
+                      {activeRun.dle_status === 'failed' && activeRun.dle_error && (
+                        <div className="px-3.5 py-2 text-xs bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg text-amber-800 dark:text-amber-300">
+                          Ошибка отправки в DLE: {activeRun.dle_error}
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
-                              void copyTextSafe(activeRun.output_markdown);
+                              const payload = outputViewMode === 'html' ? activeRunHtml : activeRun.output_markdown;
+                              void copyTextSafe(payload);
                               setCopiedRun(true);
                               setTimeout(() => setCopiedRun(false), 2000);
                             }}
                             className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             {copiedRun ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            {copiedRun ? 'Скопировано' : 'Копировать Markdown'}
+                            {copiedRun
+                              ? 'Скопировано'
+                              : outputViewMode === 'html'
+                                ? 'Копировать HTML'
+                                : 'Копировать Markdown'}
                           </button>
+
+                          {outputViewMode !== 'html' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void copyTextSafe(activeRunHtml);
+                                setCopiedRun(true);
+                                setTimeout(() => setCopiedRun(false), 2000);
+                              }}
+                              className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Копировать HTML
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() =>
-                              downloadMarkdownFile(`agent_${selectedAgent.id}_article_${activeRun.id}.md`, activeRun.output_markdown)
+                              outputViewMode === 'html'
+                                ? downloadHtmlFile(`agent_${selectedAgent.id}_article_${activeRun.id}.html`, activeRunHtml)
+                                : downloadMarkdownFile(`agent_${selectedAgent.id}_article_${activeRun.id}.md`, activeRun.output_markdown)
                             }
                             className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            Скачать .md
+                            {outputViewMode === 'html' ? 'Скачать .html' : 'Скачать .md'}
                           </button>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={promotingRunId === activeRun.id}
-                          onClick={() => void handlePromoteRun(activeRun)}
-                          className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
-                        >
-                          <ArrowRight className="w-3.5 h-3.5" />
-                          {promotingRunId === activeRun.id
-                            ? 'Перенос...'
-                            : activeRun.article_id
-                              ? 'Открыть копию в Конвейере'
-                              : 'Сохранить в Конвейер статей'}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={publishingDleRunId === activeRun.id}
+                            onClick={() => void handlePublishRunToDle(activeRun.id)}
+                            className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            {publishingDleRunId === activeRun.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            {publishingDleRunId === activeRun.id
+                              ? 'Отправка в DLE...'
+                              : activeRun.dle_status === 'published'
+                                ? 'Отправить в DLE повторно'
+                                : 'Опубликовать в DLE'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={promotingRunId === activeRun.id}
+                            onClick={() => void handlePromoteRun(activeRun)}
+                            className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                            {promotingRunId === activeRun.id
+                              ? 'Перенос...'
+                              : activeRun.article_id
+                                ? 'Открыть копию в Конвейере'
+                                : 'Сохранить в Конвейер статей'}
+                          </button>
+                        </div>
                       </div>
 
                       {runs.length > 1 && (
@@ -1109,7 +1368,27 @@ export function AgentsView({
                 </div>
               )}
 
-              {/* ВКЛАДКА 2: ИНСТРУКЦИИ И ВЫБОР ПОДКЛЮЧЁННОЙ LLM */}
+              {/* ВКЛАДКА 2: ПОСЛЕДОВАТЕЛЬНАЯ ОЧЕРЕДЬ ЗАДАНИЙ, RSS-ПАРСЕР И DLE 17.1 */}
+              {activeTab === 'tasks' && (
+                <AgentTasksPanel
+                  agent={selectedAgent}
+                  niches={niches}
+                  tasks={tasks}
+                  queueRunning={queueRunning}
+                  onTasksChange={(nextTasks, nextRunning) => {
+                    setTasks(nextTasks);
+                    setQueueRunning(nextRunning);
+                  }}
+                  onRefreshAll={async () => {
+                    await onRefresh();
+                    const freshRuns = await apiFetch<AiAgentRun[]>(`/agents/${selectedAgent.id}/runs`).catch(() => null);
+                    if (freshRuns) setRuns(freshRuns);
+                  }}
+                  onError={setError}
+                />
+              )}
+
+              {/* ВКЛАДКА 3: ИНСТРУКЦИИ И ВЫБОР ПОДКЛЮЧЁННОЙ LLM */}
               {activeTab === 'instructions' && (
                 <form onSubmit={handleSaveAgent} className="p-6 space-y-5">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

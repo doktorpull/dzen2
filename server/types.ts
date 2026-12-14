@@ -228,21 +228,84 @@ export interface AiAgent {
   files_count?: number;
   active_files_count?: number;
   total_instruction_chars?: number;
+  pending_tasks_count?: number;
+  running_tasks_count?: number;
 }
 
 export interface AiAgentRun {
   id: number;
   agent_id: number;
+  task_id?: number | null;
   niche_id: number | null;
   niche_name?: string;
   input_text: string;
   extracted_urls_json: string;
   output_markdown: string;
+  output_html: string;
+  rss_item_url: string;
+  dle_status: 'not_sent' | 'published' | 'failed';
+  dle_post_id: string;
+  dle_post_url: string;
+  dle_error: string;
   provider_used: string;
   tokens_used: number;
   duration_ms: number;
   article_id: number | null;
   created_at: string;
+}
+
+export interface AiAgentTask {
+  id: number;
+  agent_id: number;
+  task_type: 'manual' | 'rss';
+  title: string;
+  input_text: string;
+  rss_urls_json: string;
+  rss_keywords: string;
+  max_items_per_run: number;
+  fetch_full_article: number;
+  niche_id: number | null;
+  niche_name?: string;
+  target_char_count: number;
+  auto_publish_dle: number;
+  dle_category: string;
+  schedule_minutes: number;
+  status: 'pending' | 'running' | 'completed' | 'paused_limit' | 'failed';
+  sort_order: number;
+  runs_count: number;
+  next_run_at: number;
+  last_run_at: string;
+  last_error: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RssFeedItem {
+  guid: string;
+  title: string;
+  link: string;
+  description: string;
+  pubDate: string;
+  feedUrl: string;
+}
+
+export interface DleConfigPublic {
+  enabled: boolean;
+  site_url: string;
+  endpoint_path: string;
+  default_category: string;
+  author: string;
+  approve: number;
+  allow_main: number;
+  api_key_configured: boolean;
+  api_key_source: 'env' | 'db' | 'none';
+  api_key_masked: string;
+}
+
+export interface DleCategoryItem {
+  id: string;
+  name: string;
+  alt_name?: string;
 }
 
 export interface AvailableModelGroup {

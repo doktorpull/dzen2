@@ -645,7 +645,7 @@ async function generateTextSingle(
             defaultModel: 'openai/gpt-4o-mini',
             supportsJsonObject: false,
             extraHeaders: {
-              'HTTP-Referer': process.env.APP_URL || 'http://igrovoikompas.ru/dzen/',
+              'HTTP-Referer': process.env.APP_URL || 'http://localhost:8003/dzen/',
               'X-Title': 'Dzen AI Studio',
             },
             envHint: 'OPENROUTER_API_KEY',

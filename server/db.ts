@@ -163,6 +163,48 @@ db.exec(`
     FOREIGN KEY (niche_id) REFERENCES niches(id) ON DELETE SET NULL,
     FOREIGN KEY (article_id) REFERENCES articles(id) ON DELETE SET NULL
   );
+
+  CREATE TABLE IF NOT EXISTS ai_agent_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER NOT NULL,
+    task_type TEXT NOT NULL DEFAULT 'manual',
+    title TEXT NOT NULL,
+    input_text TEXT NOT NULL DEFAULT '',
+    rss_urls_json TEXT NOT NULL DEFAULT '[]',
+    rss_keywords TEXT NOT NULL DEFAULT '',
+    max_items_per_run INTEGER NOT NULL DEFAULT 1,
+    fetch_full_article INTEGER NOT NULL DEFAULT 1,
+    niche_id INTEGER,
+    target_char_count INTEGER NOT NULL DEFAULT 3500,
+    auto_publish_dle INTEGER NOT NULL DEFAULT 0,
+    dle_category TEXT NOT NULL DEFAULT '',
+    schedule_minutes INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    runs_count INTEGER NOT NULL DEFAULT 0,
+    next_run_at INTEGER NOT NULL DEFAULT 0,
+    last_run_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (agent_id) REFERENCES ai_agents(id) ON DELETE CASCADE,
+    FOREIGN KEY (niche_id) REFERENCES niches(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_agent_seen_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER NOT NULL,
+    task_id INTEGER,
+    item_key TEXT NOT NULL,
+    item_url TEXT NOT NULL DEFAULT '',
+    item_title TEXT NOT NULL DEFAULT '',
+    run_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(agent_id, item_key),
+    FOREIGN KEY (agent_id) REFERENCES ai_agents(id) ON DELETE CASCADE,
+    FOREIGN KEY (task_id) REFERENCES ai_agent_tasks(id) ON DELETE SET NULL,
+    FOREIGN KEY (run_id) REFERENCES ai_agent_runs(id) ON DELETE SET NULL
+  );
 `);
 
 try {
@@ -183,6 +225,34 @@ try {
 
 try {
   db.exec(`ALTER TABLE articles ADD COLUMN agent_id INTEGER REFERENCES ai_agents(id) ON DELETE SET NULL`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN task_id INTEGER REFERENCES ai_agent_tasks(id) ON DELETE SET NULL`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN output_html TEXT NOT NULL DEFAULT ''`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN rss_item_url TEXT NOT NULL DEFAULT ''`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN dle_status TEXT NOT NULL DEFAULT 'not_sent'`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN dle_post_id TEXT NOT NULL DEFAULT ''`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN dle_post_url TEXT NOT NULL DEFAULT ''`);
+} catch {}
+
+try {
+  db.exec(`ALTER TABLE ai_agent_runs ADD COLUMN dle_error TEXT NOT NULL DEFAULT ''`);
 } catch {}
 
 const TOP10_NICHES: Array<Omit<Niche, 'id' | 'created_at'>> = [
@@ -379,6 +449,15 @@ function seedDatabase() {
     upsertSetting.run('fast_model', JSON.stringify('deepseek-ai/deepseek-v4-flash'));
     upsertSetting.run('wormsoft_primary_v1', JSON.stringify(true));
   }
+
+  // Дефолтные настройки автопубликации на DLE 17.1 (https://simhost.org/)
+  insertSetting.run('dle_enabled', JSON.stringify(false));
+  insertSetting.run('dle_site_url', JSON.stringify('https://simhost.org'));
+  insertSetting.run('dle_endpoint_path', JSON.stringify('/engine/ajax/controller.php?mod=dzenaipublisher'));
+  insertSetting.run('dle_default_category', JSON.stringify('1'));
+  insertSetting.run('dle_author', JSON.stringify('admin'));
+  insertSetting.run('dle_approve', JSON.stringify(1));
+  insertSetting.run('dle_allow_main', JSON.stringify(1));
 }
 
 seedDatabase();
